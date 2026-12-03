@@ -590,11 +590,13 @@ flash; все функции QSPI-записи — в `.ramfunc`
 | [`plan_tool.c`](plan_tool.c) | хостовый план на 32-МиБ модели |
 | [`os_skeleton.c`](os_skeleton.c) | C-ОС: handoff, CMAC, GATT-сервисы, BLE-цикл, mark_healthy |
 | [`os_startup.S`](os_startup.S) / [`os_skeleton.ld`](os_skeleton.ld) | векторы, BSS, линковка в `0x16022400` |
-| [`os_skeleton_ram.ld`](os_skeleton_ram.ld) | линковка ОС в SRAM `0x20060000` для BLE-rehearsal |
+| [`os_skeleton_ram.ld`](os_skeleton_ram.ld) | линковка ОС в SRAM `0x20063800` для BLE-rehearsal |
 | [`ramboot.S`](ramboot.S) | `VTOR`/`MSP` → образ в SRAM (или XIP), без flash-записи |
 | [`ble_hci.h`](ble_hci.h) / [`ble_hci.c`](ble_hci.c) | MIT-модуль bring-up: Reset → Read Local Version → Read BD_ADDR поверх CMI, ACL-маршрутизация и disconnect |
 | [`ble_gatts.h`](ble_gatts.h) / [`ble_gatts.c`](ble_gatts.c) | MIT GATT-сервер: таблица атрибутов, ATT-запросы, CCCD, notify/indicate |
 | [`ble_gatts_test.c`](ble_gatts_test.c) | 96 хостовых проверок сервера |
+| [`ble_dfu.h`](ble_dfu.h) / [`ble_dfu.c`](ble_dfu.c) | MIT-сервис передачи образа `0xFEE0`: control/data/status, CRC-32, sink |
+| [`ble_dfu_test.c`](ble_dfu_test.c) | 95 хостовых проверок передачи |
 | [`slot_image.py`](slot_image.py) | сборка/проверка/извлечение образа слота A |
 | [`test_slot_image.py`](test_slot_image.py) | негативные тесты раскладки слота |
 | [`os_libc.c`](os_libc.c) | freestanding `memcpy`/`memset`/`memcmp`/`memmove` |
