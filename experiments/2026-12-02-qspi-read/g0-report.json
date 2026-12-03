@@ -1,0 +1,82 @@
+[
+  {
+    "what": "overflow returned 08 01",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "install probe read 16 bytes",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "Pp region matches reference",
+    "ok": true,
+    "detail": "31bcf87be0c5c1ca"
+  },
+  {
+    "what": "Pp @0x0 fields + CRC16",
+    "ok": true,
+    "detail": "crc=0xe9ad"
+  },
+  {
+    "what": "Pp @0x1000 fields + CRC16",
+    "ok": true,
+    "detail": "crc=0xe9ad"
+  },
+  {
+    "what": "slot A holds a Qq image",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "slot A head == chainloader stage-1",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "slot B head matches reference",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "slot B is Qq",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "stock image CRC-32 == 0x60A76F66",
+    "ok": true,
+    "detail": "0x60a76f66"
+  },
+  {
+    "what": "tail anchor 0x631644 matches",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "tail anchor 0x632000 matches",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "tail anchor 0x632010 matches",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "tail anchor 0x6fdfc0 matches",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "tail staging == PANGU_L_59.res[0x232000:]",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "real gate restored (02 01)",
+    "ok": true,
+    "detail": ""
+  }
+]

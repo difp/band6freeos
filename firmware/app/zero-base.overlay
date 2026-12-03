@@ -1,0 +1,25 @@
+/*
+ * Base-0 variant: the DA1469x booter remaps address zero to the active
+ * image (datasheet 6.7.5), and Huami's firmware is linked at 0.  The stock
+ * board links at the QSPI window (0x16000000) instead.
+ *
+ * Use with zero-base.conf.  This is the mode that matches a Qq image written
+ * at an unknown firmware-partition offset: the code does not depend on the
+ * flash address.
+ */
+
+&flash0 {
+	reg = <0x0 DT_SIZE_M(32)>;
+};
+
+&slot0_partition {
+	reg = <0x0 DT_SIZE_M(4)>;
+};
+
+&slot1_partition {
+	reg = <0x00400000 DT_SIZE_M(4)>;
+};
+
+&storage_partition {
+	reg = <0x00800000 DT_SIZE_M(1)>;
+};

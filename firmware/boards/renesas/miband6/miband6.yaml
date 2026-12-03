@@ -1,0 +1,20 @@
+identifier: miband6
+name: MIBAND6
+type: mcu
+arch: arm
+ram: 512
+flash: 32768
+toolchain:
+  - zephyr
+  - gnuarmemb
+supported:
+  - gpio
+  - hwinfo
+  - watchdog
+  - i2c
+  - spi
+  - rtc
+  - crypto
+  - dma
+  - counter
+vendor: xiaomi

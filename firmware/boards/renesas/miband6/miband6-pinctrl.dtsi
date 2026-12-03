@@ -1,0 +1,38 @@
+/*
+ * Pin control for the Xiaomi Mi Band 6.
+ *
+ * PLACEHOLDER: no pin has been measured yet. Keep this file empty until the
+ * teardown identifies the SWD, UART and bus pads. Adding guessed pins can
+ * drive an unknown net and damage the band.
+ *
+ * When the pads are known, add groups like this (values are examples from the
+ * DA14695 dev kit, NOT the band):
+ *
+ * &pinctrl {
+ *     uart_default: uart_default {
+ *         group1 {
+ *             pinmux = <SMARTBOND_PINMUX(UART_TX, 0, 9)>;
+ *         };
+ *         group2 {
+ *             pinmux = <SMARTBOND_PINMUX(UART_RX, 0, 8)>;
+ *             bias-pull-up;
+ *         };
+ *     };
+ *
+ *     i2c_default: i2c_default {
+ *         group1 {
+ *             pinmux = <SMARTBOND_PINMUX(I2C_SDA, 0, 31)>,
+ *                      <SMARTBOND_PINMUX(I2C_SCL, 0, 30)>;
+ *             bias-pull-up;
+ *         };
+ *     };
+ * };
+ *
+ * Copyright (c) 2026 Mi Band 6 Open contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/pinctrl/smartbond-pinctrl.h>
+
+&pinctrl {
+};

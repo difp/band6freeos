@@ -1,0 +1,72 @@
+[
+  {
+    "what": "overflow returned 08 01",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "M6P2 response received",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "JEDEC is not erased/absent",
+    "ok": true,
+    "detail": "EF 80 19"
+  },
+  {
+    "what": "JEDEC capacity matches 32 MiB (0x19)",
+    "ok": true,
+    "detail": "0x19"
+  },
+  {
+    "what": "JEDEC is a known 32 MiB part",
+    "ok": true,
+    "detail": "Winbond W25Q256JW (1.8 V)"
+  },
+  {
+    "what": "SR1 is not busy",
+    "ok": true,
+    "detail": "0x00"
+  },
+  {
+    "what": "SR1 has no write enable",
+    "ok": true,
+    "detail": "0x00"
+  },
+  {
+    "what": "SR2 reports quad enable (QE, bit 1)",
+    "ok": true,
+    "detail": "0x02"
+  },
+  {
+    "what": "CTRLMODE before has AUTO",
+    "ok": true,
+    "detail": "0x25b3"
+  },
+  {
+    "what": "manual mode cleared AUTO",
+    "ok": true,
+    "detail": "0x25be"
+  },
+  {
+    "what": "manual mode drives IO2/IO3 high (0x3C)",
+    "ok": true,
+    "detail": "0x25be"
+  },
+  {
+    "what": "CTRLMODE restored exactly",
+    "ok": true,
+    "detail": "0x25b3 vs 0x25b3"
+  },
+  {
+    "what": "PRIMASK was saved (0 or 1)",
+    "ok": true,
+    "detail": "0"
+  },
+  {
+    "what": "real gate restored (02 01)",
+    "ok": true,
+    "detail": ""
+  }
+]

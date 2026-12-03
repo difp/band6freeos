@@ -1,0 +1,20 @@
+# Xiaomi Mi Band 6 board configuration
+
+# Copyright (c) 2026 Mi Band 6 Open contributors
+# SPDX-License-Identifier: Apache-2.0
+
+CONFIG_HW_STACK_PROTECTION=y
+
+CONFIG_GPIO=y
+
+CONFIG_CONSOLE=y
+CONFIG_UART_CONSOLE=y
+CONFIG_SERIAL=y
+
+CONFIG_BUILD_OUTPUT_HEX=n
+
+CONFIG_ARM_MPU=y
+
+# Link the application at the start of slot0_partition (0x16010000) instead of
+# the DA1469x default 0x16002400. The product header stays in sector 0.
+CONFIG_FLASH_LOAD_OFFSET=0x10000

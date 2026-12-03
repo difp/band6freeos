@@ -1,0 +1,15 @@
+{
+  "jedec": [
+    239,
+    128,
+    25
+  ],
+  "jedec_hex": "EF 80 19",
+  "part": "Winbond W25Q256JW (1.8 V)",
+  "sr1": 0,
+  "sr2": 2,
+  "primask": 0,
+  "ctrlmode_before": 9651,
+  "ctrlmode_manual": 9662,
+  "ctrlmode_after": 9651
+}

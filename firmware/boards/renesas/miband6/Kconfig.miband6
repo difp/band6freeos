@@ -1,0 +1,7 @@
+# Xiaomi Mi Band 6 board configuration
+
+# Copyright (c) 2026 Mi Band 6 Open contributors
+# SPDX-License-Identifier: Apache-2.0
+
+config BOARD_MIBAND6
+	select SOC_DA14697

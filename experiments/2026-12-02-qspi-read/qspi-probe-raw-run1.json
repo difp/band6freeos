@@ -1,0 +1,18 @@
+{
+  "jedec": [
+    239,
+    128,
+    25
+  ],
+  "jedec_hex": "EF 80 19",
+  "part": "unknown",
+  "sr1": 0,
+  "sr2": 2,
+  "primask": 0,
+  "ctrlmode_before": 9651,
+  "ctrlbus_before": 0,
+  "ctrlmode_manual": 9662,
+  "ctrlbus_manual": 0,
+  "ctrlmode_after": 9651,
+  "ctrlbus_after": 33686018
+}

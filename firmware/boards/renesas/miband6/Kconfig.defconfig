@@ -1,0 +1,45 @@
+# Xiaomi Mi Band 6 board configuration
+
+# Copyright (c) 2026 Mi Band 6 Open contributors
+# SPDX-License-Identifier: Apache-2.0
+
+if BOARD_MIBAND6
+
+if LVGL
+
+config LV_Z_BITS_PER_PIXEL
+	default 16
+
+# The LCDC DMA buffer stride must be word aligned.
+config LV_Z_AREA_X_ALIGNMENT_WIDTH
+	default 2 if MIPI_DBI_SMARTBOND
+
+config LV_Z_FLUSH_THREAD
+	default y if DISPLAY_RENESAS_LCDC
+
+config LV_Z_DOUBLE_VDB
+	default y if DISPLAY_RENESAS_LCDC
+
+endif # LVGL
+
+if PM || PM_DEVICE || PM_DEVICE_RUNTIME
+
+config IDLE_STACK_SIZE
+	default 2048
+
+config SERIAL_INIT_PRIORITY
+	default KERNEL_INIT_PRIORITY_DEFAULT
+
+endif # PM || PM_DEVICE
+
+if BT
+
+config BT_WAIT_NOP
+	default y
+
+config TEST_RANDOM_GENERATOR
+	default y
+
+endif # BT
+
+endif # BOARD_MIBAND6

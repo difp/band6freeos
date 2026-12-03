@@ -1,0 +1,175 @@
+/*
+ * Xiaomi Mi Band 6 (XMSH15HM), Dialog/Renesas DA14697.
+ *
+ * STATUS: skeleton. The pins, buses and panel driver IC are NOT known yet.
+ * This file intentionally enables only what is safe to compile: the console
+ * UART (pins to be filled in after the teardown), GPIO, the watchdog and the
+ * 32 MB QSPI flash map. Do not flash this image to a band before Phase D.
+ *
+ * Copyright (c) 2026 Mi Band 6 Open contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/dts-v1/;
+
+#include <renesas/smartbond/da14697.dtsi>
+#include "miband6-pinctrl.dtsi"
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+/ {
+	model = "Xiaomi Mi Band 6";
+	compatible = "xiaomi,miband6";
+
+	chosen {
+		zephyr,sram = &sram0;
+		zephyr,flash = &flash0;
+		zephyr,console = &uart;
+		zephyr,shell-uart = &uart;
+		zephyr,code-partition = &slot0_partition;
+		/*
+		 * zephyr,bt-hci = &bt_hci_da1469x;
+		 * Enable after the BLE controller blob is validated on the dev kit.
+		 */
+	};
+
+	aliases {
+		watchdog0 = &wdog;
+	};
+
+	/*
+	 * No LEDs or buttons are exposed by the band. Until the panel works,
+	 * the only observable output is the UART test pad.
+	 *
+	 * Future nodes (uncomment after measuring the buses):
+	 *
+	 * &i2c {
+	 *     status = "okay";
+	 *     clock-frequency = <I2C_BITRATE_STANDARD>;
+	 *     pinctrl-0 = <&i2c_default>;
+	 *     pinctrl-names = "default";
+	 *
+	 *     imu: lsm6dsow@6a {
+	 *         compatible = "st,lsm6dso";
+	 *         reg = <0x6a>;
+	 *         irq-gpios = <&gpio0 0 GPIO_ACTIVE_HIGH>;
+	 *     };
+	 *
+	 *     touch: tma525@24 {
+	 *         compatible = "parade,tma525";
+	 *         reg = <0x24>;
+	 *         irq-gpios = <&gpio0 0 GPIO_ACTIVE_HIGH>;
+	 *     };
+	 * };
+	 *
+	 * &spi {
+	 *     status = "okay";
+	 *     pinctrl-0 = <&spi_default>;
+	 *     pinctrl-names = "default";
+	 *
+	 *     ppg: max86170@0 {
+	 *         compatible = "maxim,max86170";
+	 *         reg = <0>;
+	 *         spi-max-frequency = <1000000>;
+	 *     };
+	 * };
+	 */
+};
+
+&flash0 {
+	reg = <0x16000000 DT_SIZE_M(32)>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Sector 0 holds the DA1469x product header ("Pp"), written by
+		 * the flashing tool. Never overwrite it from an application.
+		 */
+		product_header_partition: partition@0 {
+			compatible = "zephyr,mapped-partition";
+			label = "product-header";
+			reg = <0x00000000 0x00001000>;
+			read-only;
+		};
+
+		/* First application slot. Keep 1 MB alignment for the QSPI cache. */
+		/*
+		 * Provisional sizes: the official 1.0.6.20 container is 2.3 MB,
+		 * so a 2 MB slot cannot hold it. The real offset and sizes come
+		 * from a flash dump; do not treat these as measured.
+		 */
+		slot0_partition: partition@10000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-0";
+			reg = <0x00010000 DT_SIZE_M(4)>;
+		};
+
+		/* Second slot for A/B updates. Not used until recovery is proven. */
+		slot1_partition: partition@410000 {
+			compatible = "zephyr,mapped-partition";
+			label = "image-1";
+			reg = <0x00410000 DT_SIZE_M(4)>;
+		};
+
+		/* littlefs: settings, watchfaces, fonts, logs. */
+		storage_partition: partition@810000 {
+			compatible = "zephyr,mapped-partition";
+			label = "storage";
+			reg = <0x00810000 DT_SIZE_M(1)>;
+		};
+	};
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&gpio1 {
+	status = "okay";
+};
+
+/*
+ * A UART is expected on an accessible test pad (the stock ROM emits boot
+ * messages at 115200 8N1), but the pad and the UART instance are unknown.
+ * Add pinctrl-0 = <&uart_default> after Phase 2 of docs/diagnostics.md.
+ */
+&uart {
+	current-speed = <115200>;
+	status = "okay";
+};
+
+&i2c {
+	status = "disabled";
+};
+
+&i2c2 {
+	status = "disabled";
+};
+
+&spi {
+	status = "disabled";
+};
+
+&spi2 {
+	status = "disabled";
+};
+
+/*
+ * The panel is a Visionox 152x486 AMOLED, but its driver IC and bus mode
+ * (parallel DBI vs SPI) are unknown. Enable the LCDC only after capturing the
+ * stock init sequence.
+ */
+&lcdc {
+	status = "disabled";
+};
+
+&rtc {
+	status = "okay";
+};
+
+&wdog {
+	status = "okay";
+};

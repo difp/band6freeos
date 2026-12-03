@@ -1,0 +1,42 @@
+[
+  {
+    "what": "install probe read",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "slot A matches the .fw file",
+    "ok": true,
+    "detail": "sha256=22691960bb79db87"
+  },
+  {
+    "what": "Pp region matches reference",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "Pp @0x0 still points at stock B",
+    "ok": true,
+    "detail": "crc=0xe9ad"
+  },
+  {
+    "what": "Pp @0x1000 still points at stock B",
+    "ok": true,
+    "detail": "crc=0xe9ad"
+  },
+  {
+    "what": "slot B head matches reference",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "slot B is still Qq",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "real gate restored (02 01)",
+    "ok": true,
+    "detail": ""
+  }
+]

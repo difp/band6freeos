@@ -1,0 +1,42 @@
+[
+  {
+    "what": "overflow returned 08 01",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "single 9 B: reply count == 1",
+    "ok": true,
+    "detail": "1"
+  },
+  {
+    "what": "single 9 B: parsed len == request len",
+    "ok": true,
+    "detail": "9 vs 9"
+  },
+  {
+    "what": "multi 25 B: reply count == 1",
+    "ok": true,
+    "detail": "1"
+  },
+  {
+    "what": "multi 25 B: parsed len == request len",
+    "ok": false,
+    "detail": "9 vs 25"
+  },
+  {
+    "what": "multi 40 B: reply count == 1",
+    "ok": true,
+    "detail": "1"
+  },
+  {
+    "what": "multi 40 B: parsed len == request len",
+    "ok": false,
+    "detail": "9 vs 40"
+  },
+  {
+    "what": "real gate restored (02 01)",
+    "ok": true,
+    "detail": ""
+  }
+]

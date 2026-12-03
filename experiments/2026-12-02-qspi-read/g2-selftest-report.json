@@ -1,0 +1,27 @@
+[
+  {
+    "what": "install probe read",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "slot A head read",
+    "ok": true,
+    "detail": "4e09100000001000"
+  },
+  {
+    "what": "arm request sent",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "link survived no-reply arm",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "real gate restored (02 01)",
+    "ok": true,
+    "detail": ""
+  }
+]

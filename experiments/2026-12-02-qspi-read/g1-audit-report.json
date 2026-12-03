@@ -1,0 +1,52 @@
+[
+  {
+    "what": "install probe read",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "sector pre-read",
+    "ok": true,
+    "detail": "3d6876a0146de857"
+  },
+  {
+    "what": "stock read wrapper replied",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "wrapper == alias read",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "RAM dump complete",
+    "ok": true,
+    "detail": "3072 bytes, sha256=14e9a15154b52438"
+  },
+  {
+    "what": "0x200009d5 looks like code",
+    "ok": true,
+    "detail": "0x4f4b1bb5"
+  },
+  {
+    "what": "0x20001155 looks like code",
+    "ok": true,
+    "detail": "0xef4604b5"
+  },
+  {
+    "what": "0x20001181 looks like code",
+    "ok": true,
+    "detail": "0x8047f0e9"
+  },
+  {
+    "what": "0x20001205 looks like code",
+    "ok": true,
+    "detail": "0x707f00f1"
+  },
+  {
+    "what": "real gate restored (02 01)",
+    "ok": true,
+    "detail": ""
+  }
+]

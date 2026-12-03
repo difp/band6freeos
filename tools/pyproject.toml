@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "miband6lab"
+version = "0.1.0"
+description = "Host-side tools for Xiaomi Mi Band 6 open firmware research"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Mi Band 6 Open contributors"}]
+dependencies = []
+
+[project.optional-dependencies]
+ble = ["bleak>=0.22", "cryptography>=3.4"]
+emu = ["unicorn>=2.0"]
+
+[project.scripts]
+miband6lab = "miband6lab.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

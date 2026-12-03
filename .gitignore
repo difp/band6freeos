@@ -1,0 +1,19 @@
+# Host tools
+__pycache__/
+*.py[cod]
+.venv/
+build/
+
+# Zephyr workspace (also matches the .zephyr symlink)
+.zephyr
+
+# Private dumps and photos: never commit these
+experiments/**/dumps/
+experiments/**/photos/
+*.bin
+
+# Pairing key and vendor firmware: local only
+authkey.txt
+*.fw
+*.res
+*.ft

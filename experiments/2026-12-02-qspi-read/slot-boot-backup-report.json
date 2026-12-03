@@ -1,0 +1,17 @@
+[
+  {
+    "what": "install probe read",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "backup dump complete",
+    "ok": true,
+    "detail": "sha256=1e3dda255523dadd"
+  },
+  {
+    "what": "real gate restored (02 01)",
+    "ok": true,
+    "detail": ""
+  }
+]

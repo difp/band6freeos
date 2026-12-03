@@ -1,0 +1,21 @@
+# Read-only dump. Run from an experiment directory; paths are relative.
+#
+#   cd experiments/YYYY-MM-DD/dumps
+#   JLinkExe -device DA14697 -if SWD -speed 4000 -autoconnect 1 \
+#            -CommanderScript ../../../scripts/jlink/dump.jlink
+#
+# This writes only to the host filesystem, never to the band.
+# Verify both files by reading twice and comparing SHA-256 hashes.
+
+si SWD
+speed 4000
+connect
+halt
+
+# OTP: 4 KB. The configuration script is normally at offset 0xC00.
+savebin otp.bin, 0x10080000, 0x1000
+
+# QSPI NOR: 32 MB (W25Q256JW). This may take a few minutes.
+savebin flash.bin, 0x16000000, 0x2000000
+
+exit

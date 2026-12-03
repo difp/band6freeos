@@ -1,0 +1,52 @@
+[
+  {
+    "what": "install probe read",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "pre-read 4096 bytes",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "erase reply",
+    "ok": true,
+    "detail": "status=0x38000000"
+  },
+  {
+    "what": "sector is FF after erase",
+    "ok": true,
+    "detail": "f47a8ec3e9aff231"
+  },
+  {
+    "what": "all 16 program replies",
+    "ok": true,
+    "detail": "0x1 0x1 0x1 0x1"
+  },
+  {
+    "what": "programmed bytes match",
+    "ok": true,
+    "detail": "4731a55ac33c99660ff012ed7ee78118"
+  },
+  {
+    "what": "rest of the page still FF",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "what": "second erase reply",
+    "ok": true,
+    "detail": "status=0x38000000"
+  },
+  {
+    "what": "sector back to FF",
+    "ok": true,
+    "detail": "f47a8ec3e9aff231"
+  },
+  {
+    "what": "real gate restored (02 01)",
+    "ok": true,
+    "detail": ""
+  }
+]

@@ -1,0 +1,14 @@
+# Read-only J-Link connection check.
+#
+#   JLinkExe -device DA14697 -if SWD -speed 4000 -autoconnect 1 \
+#            -CommanderScript scripts/jlink/connect.jlink
+#
+# Expected: a Cortex-M33 IDCODE and a halted core. Nothing is written.
+
+si SWD
+speed 4000
+connect
+halt
+regs
+mem32 0xE000ED00, 4
+exit
