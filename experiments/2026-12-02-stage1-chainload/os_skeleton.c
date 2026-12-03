@@ -145,6 +145,63 @@ static uintptr_t os_addr(uint32_t address)
     return (uintptr_t)address;
 }
 
+#if defined(OS_RAM_BOOT) && defined(OS_DIAG_CMI)
+/* Read-only snapshot of the CMAC's own CMI driver (logical 0x20003274) and
+ * of both mailboxes.  The CMAC data window maps as
+ * physical = 0x2004B908 + (logical - 0x20000000) (docs/cmi-hci-transport.md
+ * §2).  Every pointer is range-checked before it is dereferenced; nothing
+ * here writes.  Enabled only by live_ramboot.py --diag-cmi. */
+#define OS_CMAC_DATA_PHYS 0x2004B908u
+#define OS_CMAC_LOG_BASE  0x20000000u
+#define OS_CMI_DRV_LOG    0x20003274u
+
+static uint32_t os_cmac_u32(uint32_t log)
+{
+    return *(volatile uint32_t *)(uintptr_t)
+        (OS_CMAC_DATA_PHYS + (log - OS_CMAC_LOG_BASE));
+}
+
+static uint32_t os_cmac_value(uint32_t ptr)
+{
+    if (ptr < OS_CMAC_LOG_BASE || ptr >= 0x2000A000u || (ptr & 1u) != 0u)
+        return 0xFFFFFFFFu;
+    return *(volatile uint16_t *)(uintptr_t)
+        (OS_CMAC_DATA_PHYS + (ptr - OS_CMAC_LOG_BASE));
+}
+
+static void os_cmi_diag(uint32_t base)
+{
+    const cmi_mbox_t *c2s = (const cmi_mbox_t *)os_addr(CMAC_C2S_ADDR);
+    const cmi_mbox_t *s2c = (const cmi_mbox_t *)os_addr(CMAC_S2C_ADDR);
+    uint32_t p;
+
+    BREADCRUMB(base + 0x00, ((uint32_t)c2s->wr << 16) | c2s->rd);
+    BREADCRUMB(base + 0x04, ((uint32_t)s2c->wr << 16) | s2c->rd);
+
+    /* Is the CMAC's parser still armed, and for how many bytes? */
+    BREADCRUMB(base + 0x08, os_cmac_u32(OS_CMI_DRV_LOG + 0x28));
+    BREADCRUMB(base + 0x0C, os_cmac_u32(OS_CMI_DRV_LOG + 0x48));
+
+    /* The CMAC's private C2S wr/rd pointers and the values behind them. */
+    p = os_cmac_u32(OS_CMI_DRV_LOG + 0x34);
+    BREADCRUMB(base + 0x10, p);
+    BREADCRUMB(base + 0x14, os_cmac_value(p));
+    p = os_cmac_u32(OS_CMI_DRV_LOG + 0x38);
+    BREADCRUMB(base + 0x18, p);
+    BREADCRUMB(base + 0x1C, os_cmac_value(p));
+
+    /* And its private S2C wr/rd, i.e. what it believes it sent. */
+    p = os_cmac_u32(OS_CMI_DRV_LOG + 0x10);
+    BREADCRUMB(base + 0x20, p);
+    BREADCRUMB(base + 0x24, os_cmac_value(p));
+    p = os_cmac_u32(OS_CMI_DRV_LOG + 0x14);
+    BREADCRUMB(base + 0x28, p);
+    BREADCRUMB(base + 0x2C, os_cmac_value(p));
+}
+#else
+#define os_cmi_diag(base) do { (void)(base); } while (0)
+#endif
+
 static void cmac_write32(void *ctx, uint32_t addr, uint32_t val)
 {
     (void)ctx;
@@ -538,6 +595,19 @@ void os_main(const struct stage1_handoff *h)
                     cmi_set_kick(&os_ble.cmi, os_pdc_kick, &os_pdc);
                     ble_hci_set_acl_handler(&os_ble, os_acl_rx, &os_gatt);
                     os_ble.max_polls = 2000000u;
+#ifdef OS_DIAG_CMI
+                    /* Attach-time S2C state, before the first command: tells
+                     * whether the ring was already empty (drained by stock)
+                     * or held a stale event that we then mistook for a
+                     * response. */
+                    {
+                        const cmi_mbox_t *s2c =
+                            (const cmi_mbox_t *)os_addr(CMAC_S2C_ADDR);
+                        BREADCRUMB(0x2A0,
+                            ((uint32_t)s2c->wr << 16) | s2c->rd);
+                        BREADCRUMB(0x2A4, s2c->flags);
+                    }
+#endif
                     rc_ble = ble_hci_warm_ready(&os_ble, warm_addr) == 0
                                  ? 1 : -1;
                 }
@@ -559,6 +629,12 @@ void os_main(const struct stage1_handoff *h)
                         rc_ble = -1;
                     }
                 }
+                /* Final state: whether the CMAC consumed command 2 and
+                 * whether it still had a response to hand us. */
+                os_cmi_diag(0x2C0);
+#ifndef OS_DIAG_CMI
+                /* The compact CMI snapshot above replaces these in a
+                 * --diag-cmi build; the region is only 14 KiB. */
                 BREADCRUMB(0x294,
                     ((uint32_t)os_ble.rx.pkt_len << 24) |
                     ((uint32_t)os_ble.rx.type << 16) |
@@ -569,6 +645,7 @@ void os_main(const struct stage1_handoff *h)
                     ((uint32_t)os_ble.rx.pkt[1] << 8) |
                     ((uint32_t)os_ble.rx.pkt[2] << 16) |
                     ((uint32_t)os_ble.rx.pkt[3] << 24));
+#endif
                 BREADCRUMB(0x40, 0x3041534F);   /* "OSA0" */
                 BREADCRUMB(0x44, rc_ble);
                 BREADCRUMB(0x48, os_ble.state);

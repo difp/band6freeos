@@ -51,7 +51,8 @@
 | [`ram_shell.S`](ram_shell.S) / [`ram_shell.bin`](ram_shell.bin) | 312-байтовый гейт чтения SRAM (`M6R`) |
 | [`ram_dump.py`](ram_dump.py) | живой раннер `install/probe/dump/restore` для SRAM |
 | [`upload_shell.S`](upload_shell.S) | 312-байтовый гейт загрузки SRAM (`M6B`/`W`, 8 Б за запрос), окно `0x20060000..0x20070000` |
-| [`live_ramboot.py`](live_ramboot.py) | RAM-rehearsal ОС: `plan/install/upload/verify/boot/restore` |
+| [`live_ramboot.py`](live_ramboot.py) | RAM-rehearsal ОС: `plan/install/upload/verify/boot/restore`, предохранитель запусков, `--diag-cmi` |
+| [`test_fuse.py`](test_fuse.py) | 15 проверок предохранителя запусков (без BLE) |
 | [`qspic-ctx-2026-12-03.bin`](qspic-ctx-2026-12-03.bin) | дамп `0x20004AE8..0x20004BE8`, 256 Б |
 | [`ram-low-2026-12-03.bin`](ram-low-2026-12-03.bin) | дамп `0x20000000..0x20000800`, 2 КБ |
 | [`test_qspic_ctx.py`](test_qspic_ctx.py) | 17 проверок по этим дампам |
@@ -415,6 +416,33 @@ python3 live_ramboot.py --stage plan
 python3 live_ramboot.py --stage all --no-auth --execute \
     --i-understand-ram-write
 ```
+
+### Предохранитель запусков
+
+Серия неудачных загрузок — это то, что уводит браслет на экран
+«connect to app to update again» (bootloader считает подряд идущие
+неудачные старты). Поэтому `boot`/`all` ограничены: не больше
+**одного запуска за 6 часов**, состояние — в
+`$XDG_STATE_HOME/miband6/ramboot-fuse.json` (переопределяется
+`MIBAND6_RAMBOOT_FUSE`). `install`/`upload`/`verify` запусками не
+считаются и не ограничены. Обойти предохранитель можно только явно:
+
+```sh
+python3 live_ramboot.py --stage boot ... --force-fuse
+```
+
+Запуск записывается в момент отправки триггера `M6B`, а не при
+установке шелла, поэтому неудачная установка слот не тратит.
+
+### Диагностика CMI (`--diag-cmi`)
+
+`--diag-cmi` добавляет `-DOS_DIAG_CMI`: после таймаута ОС снимает
+**только на чтение** состояние драйвера CMI внутри CMAC (логический
+`0x20003274`, физический `0x2004EB7C`) и оба кольца в retained-страницу
+`0x2007F000+0x2C0` (см. [CMAC README §5.3](../2026-11-28-cmac/README.md)).
+Это различает «CMAC не забрал вторую команду» и «забрал, но ответ не
+дошёл». Сборка с диагностикой — 14 317 Б и влезает в окно 14 КиБ;
+маркеры `0x294/0x298` в ней заменяются снимком.
 
 ### Живой результат
 

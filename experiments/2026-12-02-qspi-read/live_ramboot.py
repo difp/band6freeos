@@ -8,6 +8,9 @@ a fault or a hang returns the band to the stock firmware on the next reset
 (the OS vector table requests SYSRESETREQ, and the stock watchdog is the
 fallback).
 
+Starting the OS (`boot`/`all`) is rate-limited by a fuse (see below); a
+run of failed boots is what pushes the band onto its update screen.
+
 Chain:
   1. install ``upload_shell.bin`` with the proven subcmd-7 overflow span;
   2. send ``M6B`` once, then one ``W`` + 8 bytes per BLE message (the 2021
@@ -22,23 +25,31 @@ Nothing here writes flash.  Run stages separately to inspect the band
 between them.  A dry ``plan`` run builds and checks all artifacts without
 touching BLE.
 
+The launch fuse keeps at most one `boot`/`all` per FUSE_WINDOW_S (6 h) in
+``$XDG_STATE_HOME/miband6/ramboot-fuse.json`` (override the path with
+``MIBAND6_RAMBOOT_FUSE``).  ``--force-fuse`` bypasses it deliberately;
+install/upload/verify are not launches and are not limited.
+
 Examples:
     python3 live_ramboot.py --stage plan
+    python3 live_ramboot.py --stage plan --diag-cmi
     python3 live_ramboot.py --stage install --no-auth --execute \
         --i-understand-ram-write
     python3 live_ramboot.py --stage upload --no-auth --execute \
         --i-understand-ram-write
     python3 live_ramboot.py --stage verify --no-auth --execute
     python3 live_ramboot.py --stage boot --no-auth --execute \
-        --i-understand-ram-write
+        --i-understand-ram-write [--diag-cmi]
     python3 live_ramboot.py --stage all --no-auth --execute \
-        --i-understand-ram-write
+        --i-understand-ram-write [--diag-cmi]
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import hashlib
+import json
+import os
 import pathlib
 import struct
 import subprocess
@@ -69,24 +80,101 @@ UPLOAD_SHELL = HERE / "upload_shell.S"
 RAM_SHELL = HERE / "ram_shell.S"
 RAMBOOT = OS / "ramboot.S"
 
+# Safety fuse: the stock watchdog returns the band to the stock firmware
+# ~27-39 s after a failed boot, and the bootloader counts those failed boots.
+# A handful in a row puts the band on its "connect to app to update again"
+# recovery screen, so a launch costs one slot and there is no way to buy
+# another one quickly.  Only `boot`/`all` are launches; install/upload/verify
+# are not.
+FUSE_WINDOW_S = 6 * 3600
+FUSE_MAX_LAUNCHES = 1
+FUSE_ENV = "MIBAND6_RAMBOOT_FUSE"
+
+
+def fuse_path() -> pathlib.Path:
+    override = os.environ.get(FUSE_ENV)
+    if override:
+        return pathlib.Path(override)
+    base = os.environ.get("XDG_STATE_HOME")
+    root = pathlib.Path(base) if base else pathlib.Path.home() / ".local/state"
+    return root / "miband6" / "ramboot-fuse.json"
+
+
+def fuse_load() -> dict:
+    try:
+        data = json.loads(fuse_path().read_text())
+    except (OSError, ValueError):
+        return {"launches": []}
+    if not isinstance(data, dict) or not isinstance(data.get("launches"), list):
+        return {"launches": []}
+    return data
+
+
+def fuse_recent(state: dict, now: float | None = None) -> list[float]:
+    now = time.time() if now is None else now
+    return [t for t in state["launches"]
+            if isinstance(t, (int, float)) and 0 <= now - t < FUSE_WINDOW_S]
+
+
+def fuse_report(state: dict | None = None) -> None:
+    state = fuse_load() if state is None else state
+    recent = fuse_recent(state)
+    print(f"fuse: {len(recent)} launch(es) in the last "
+          f"{FUSE_WINDOW_S // 3600} h, limit {FUSE_MAX_LAUNCHES} "
+          f"({fuse_path()})", flush=True)
+
+
+def fuse_check(force: bool) -> bool:
+    state = fuse_load()
+    recent = fuse_recent(state)
+    if not recent:
+        return True
+    if force:
+        print(f"fuse: OVERRIDDEN, {len(recent)} launch(es) in the window; "
+              f"only do this on a charged, healthy band", flush=True)
+        return True
+    next_at = min(recent) + FUSE_WINDOW_S
+    wait = max(0.0, next_at - time.time())
+    print(f"refusing: the RAM rehearsal already booted the OS "
+          f"{len(recent)} time(s) in the last {FUSE_WINDOW_S // 3600} h.",
+          flush=True)
+    print(f"next launch in ~{wait / 60:.0f} min.  The fuse exists because a "
+          f"run of failed boots puts the band on the update screen; use "
+          f"--force-fuse only deliberately.", flush=True)
+    return False
+
+
+def fuse_record(image: bytes) -> None:
+    state = fuse_load()
+    launches = fuse_recent(state)
+    launches.append(time.time())
+    state["launches"] = launches
+    state["last_image"] = hashlib.sha256(image).hexdigest()
+    state["last_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    path = fuse_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2) + "\n")
+
 
 def tool(cmd: list[str]) -> None:
     print("+", " ".join(str(c) for c in cmd), flush=True)
     subprocess.run([str(c) for c in cmd], check=True)
 
 
-def build_artifacts() -> tuple[bytes, bytes, bytes, bytes]:
+def build_artifacts(diag_cmi: bool = False
+                    ) -> tuple[bytes, bytes, bytes, bytes]:
     """Build the RAM-linked OS and the three shells; return raw bytes."""
     WORK.mkdir(parents=True, exist_ok=True)
     elf = WORK / "os_ram.elf"
     raw = WORK / "os_ram.bin"
+    extra = ["-DOS_DIAG_CMI"] if diag_cmi else []
     tool([TOOL / "arm-zephyr-eabi-gcc", "-mcpu=cortex-m33", "-mthumb",
          "-nostdlib", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-O2", "-ffunction-sections",
          "-fdata-sections", "-Wl,--gc-sections",
          "-I", OS, "-I", STAGE1, "-I", CMAC, "-I", NVMS, "-I", HERE,
          "-DOS_RAM_BOOT", "-DOS_RAM_LINK", "-DOS_CMAC_FROM_FLASH",
-         "-DOS_WARM_ATTACH",
+         "-DOS_WARM_ATTACH", *extra,
          "-Wl,--build-id=none",
          "-T", OS / "os_skeleton_ram.ld", "-o", elf,
          OS / "os_startup.S", OS / "os_skeleton.c",
@@ -299,8 +387,12 @@ async def verify_repair(client, image, upload, readback_shell, args):
 
 
 async def run(args) -> int:
-    image, upload, readback_shell, ramboot = build_artifacts()
+    image, upload, readback_shell, ramboot = build_artifacts(args.diag_cmi)
     show_plan(image, upload, readback_shell, ramboot)
+    if args.diag_cmi:
+        print("diagnostics: OS_DIAG_CMI enabled (CMAC CMI state "
+              "snapshots in the retained page)", flush=True)
+    fuse_report()
     if args.stage == "plan":
         return 0
     if not args.execute:
@@ -310,6 +402,8 @@ async def run(args) -> int:
     if not args.i_understand_ram_write:
         print("refusing: --execute needs --i-understand-ram-write",
               flush=True)
+        return 1
+    if args.stage in ("boot", "all") and not fuse_check(args.force_fuse):
         return 1
 
     client, _mtu = await connect(args)
@@ -365,6 +459,7 @@ async def run(args) -> int:
                 return 1
             print("triggering: the link should drop and the OS advertise",
                   flush=True)
+            fuse_record(image)
             client.frames.clear()
             t0 = time.monotonic()
             if not await one_shot(
@@ -401,6 +496,12 @@ def main() -> int:
     ap.add_argument("--no-auth", action="store_true")
     ap.add_argument("--mtu", type=int, default=23)
     ap.add_argument("--wait", type=float, default=1.0)
+    ap.add_argument("--diag-cmi", action="store_true",
+                    help="build with OS_DIAG_CMI: snapshot the CMAC's CMI "
+                         "driver state into the retained page")
+    ap.add_argument("--force-fuse", action="store_true",
+                    help="ignore the launch fuse (only on a charged, "
+                         "healthy band)")
     ap.add_argument("--delay", type=float, default=0.04,
                     help="pause between 8-byte block requests")
     args = ap.parse_args()

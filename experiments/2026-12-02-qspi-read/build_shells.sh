@@ -23,6 +23,8 @@ printf '%s: %s bytes\n' "bulk_shell_boot.bin" \
 echo
 python3 "$HERE/test_shells.py"
 echo
+python3 "$HERE/test_fuse.py"
+echo
 python3 "$HERE/test_qspi_probe_shell.py"
 echo
 python3 "$HERE/test_bulk_boot.py"
