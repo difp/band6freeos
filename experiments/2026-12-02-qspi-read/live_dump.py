@@ -50,8 +50,12 @@ from miband6lab.da1469x import parse_product_header  # noqa: E402
 from miband6lab.ble import chunked  # noqa: E402
 from miband6lab.ble.dfu_client import DfuClient  # noqa: E402
 
-ADDR = "FF:F2:93:A3:A5:A3"
-PATH = "/org/bluez/hci0/dev_FF_F2_93_A3_A5_A3"
+ADDR = "C1:0A:48:EE:DA:AB"
+PATH = "/org/bluez/hci0/dev_C1_0A_48_EE_DA_AB"
+# The band was re-paired with Zepp Life on 2026-12-03 and now advertises
+# under this bonded identity instead of FF:F2:93:A3:A5:A3.  Both the address
+# and BlueZ path follow the bond, so update them after another re-pair
+# (`bluetoothctl devices Connected` or a scan for "Mi Smart Band 6").
 KEY_FILE = pathlib.Path(
     "/home/ordin/Documents/Default Project/miband6-open/authkey.txt")
 HERE = pathlib.Path(__file__).parent
