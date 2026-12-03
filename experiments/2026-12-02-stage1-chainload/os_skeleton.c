@@ -14,6 +14,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ble_hci.h"
+#include "ble_dfu.h"
 #include "ble_gatts.h"
 #include "cmac_boot.h"
 #include "cmac_pdc.h"
@@ -32,6 +33,11 @@
 #define RESULT_FAIL  0xDEADBEEFu
 #define RESULT_WORDS 14u
 #define OS_SEED 0xDEADBEEFu
+
+/* Largest image the BLE transfer service accepts.  The first OS images are
+ * tens of kilobytes; this is a guard, not a promise that the sink stores
+ * that much (the current sink verifies and discards). */
+#define OS_DFU_CAPACITY 0x00040000u
 
 #ifdef OS_RAM_BOOT
 /* 0x2007F000..0x20080000 is the DA1469x retained 4 KiB: it survives the
@@ -370,6 +376,7 @@ static const uint8_t os_uuid_ctl[2]   = { 0x01, 0x40 };
 static const uint8_t os_uuid_tel[2]   = { 0x02, 0x40 };
 
 static ble_gatts_t os_gatt;
+static ble_dfu_t os_dfu;
 static uint8_t os_echo[32];
 static uint16_t os_echo_len;
 static volatile uint8_t os_echo_pending;
@@ -428,7 +435,7 @@ static const ble_gatts_char_def_t os_custom_chars[] = {
       (uint16_t)(sizeof(os_telemetry) - 1u), 0, 1, NULL, NULL, NULL }
 };
 
-static const ble_gatts_service_def_t os_gatt_services[] = {
+static ble_gatts_service_def_t os_gatt_services[4] = {
     { os_uuid_gap, 2, os_gap_chars, 2 },
     { os_uuid_dis, 2, os_dis_chars, 3 },
     { os_uuid_custom, 2, os_custom_chars, 2 }
@@ -480,6 +487,13 @@ static void os_loop(void)
                 if (h != 0)
                     (void)ble_gatts_notify(&os_gatt, h, os_echo,
                                            os_echo_len);
+            }
+            /* Transfer progress/status: level-triggered.  A failed or
+             * unsubscribed notification is harmless, the central can always
+             * read the status characteristic. */
+            if (os_dfu.status_pending) {
+                uint16_t h = ble_gatts_char_handle(&os_gatt, 3, 2);
+                (void)ble_dfu_notify(&os_dfu, &os_gatt, h);
             }
         } else if (gatt_up) {
             ble_gatts_detach(&os_gatt);
@@ -623,9 +637,21 @@ void os_main(const struct stage1_handoff *h)
                  * handoff it services only one command per attach.  Adopt
                  * a static address and go straight to advertising. */
                 int rc_ble = -1;
+                int gatt_ok;
 
-                (void)ble_gatts_init(&os_gatt, os_gatt_services, 3);
-                if (ble_hci_attach(&os_ble,
+                /* BLE transfer service: receive an image and verify its
+                 * CRC into a sink.  No QSPI write driver is proven yet, so
+                 * the OS uses the discard sink: chunks are checked end to
+                 * end but never stored and never reach flash, Pp or a boot
+                 * counter.  Replacing the sink with the inactive-slot
+                 * writer is the only change once that HAL is live. */
+                ble_dfu_init(&os_dfu, ble_dfu_discard_sink, NULL,
+                             OS_DFU_CAPACITY, 0);
+                os_gatt_services[3] = *ble_dfu_service(&os_dfu);
+                gatt_ok = ble_gatts_init(&os_gatt, os_gatt_services, 4) == 0;
+                if (!gatt_ok) {
+                    rc_ble = -1;
+                } else if (ble_hci_attach(&os_ble,
                         (cmi_mbox_t *)os_addr(CMAC_C2S_ADDR),
                         (cmi_mbox_t *)os_addr(CMAC_S2C_ADDR)) != 0) {
                     rc_ble = -1;

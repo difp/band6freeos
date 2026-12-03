@@ -1,6 +1,6 @@
 # Status
 
-Updated: 2026-12-03.
+Updated: 2026-12-04.
 
 ## Done
 
@@ -805,9 +805,32 @@ Updated: 2026-12-03.
       Новые тесты: `ble_gatts_test.c` — **96 PASS** (discovery, 128-битный
       UUID, MTU/clamping, Read Blob, CCCD, notify/indicate, фрагменты,
       ошибки), `ble_hci_test.c` — **304 PASS** (+20 на ACL-маршрутизацию и
-      disconnect). `build.sh` — **736 PASS, 0 FAIL**. Это не живой прогон:
+      disconnect). `build.sh` — **736 PASS, 0 FAIL** на тот момент. Это не
+      живой прогон:
       pairing/encryption нет, все атрибуты открыты подключившемуся.
       См. [README §GATT-сервер](experiments/2026-12-02-stage1-chainload/README.md).
+
+- [x] **BLE-сервис передачи образа (2026-12-04, offline):**
+      [`ble_dfu.c`](experiments/2026-12-02-stage1-chainload/ble_dfu.c) /
+      [`ble_dfu.h`](experiments/2026-12-02-stage1-chainload/ble_dfu.h) —
+      MIT-сервис `0xFEE0`: control `0xFEE1` (write), data `0xFEE2`
+      (write-no-response) и status `0xFEE3` (read + notify). `BEGIN` несёт
+      `total(4 LE) | crc32(4 LE)`, `DATA` добавляет байты по порядку, `END`
+      сверяет длину и CRC-32; статус — 16 байт (state, error, flags,
+      dropped, offset, total, running CRC), ошибки различают длину,
+      состояние, переполнение, CRC, короткий образ, отказ sink и opcode.
+      Ядро передачи **не касается flash, `Pp`, слотов и счётчиков**: ОС
+      подключает verify-only sink и принимает до 256 КиБ, проверяя CRC, но
+      ничего не сохраняет и не устанавливает; RAM-sink используется в
+      тестах. Замена sink на запись неактивного слота — единственное
+      изменение, когда QSPI-драйвер будет доказан.
+      `ble_dfu_test.c` — **95 PASS**: CRC-32, раскладка, полная передача,
+      инкрементальный CRC, ошибки, рестарт, abort, notify/CCCD, MTU 185 и
+      чанки по 181 байту. Сервис подключён четвёртым в `os_main()` и
+      `os_loop()`; RAM-образ вырос до 13 203 Б и всё ещё помещается в
+      14-КиБ окно, поэтому RAM-сборки переведены на `-Os`.
+      `build.sh` — **895 PASS, 0 FAIL** (911 с картой NVMS).
+      См. [README §BLE-сервис передачи образа](experiments/2026-12-02-stage1-chainload/README.md).
 
 - [x] **RAM-rehearsal ОС без записи flash (2026-12-03, live):**
       ОС линкуется в SRAM по `0x20063800` в окне **14 КиБ
@@ -827,7 +850,7 @@ Updated: 2026-12-03.
       `test_shells.py` §8–10: 24 проверки `M6B`/`W`. Живой раннер —
       [`live_ramboot.py`](experiments/2026-12-02-qspi-read/live_ramboot.py),
       стадии `plan/install/upload/verify/boot/restore`. `build.sh` —
-      **722 PASS, 0 FAIL** без `payload.bin`.
+      **722 PASS, 0 FAIL** на тот момент (без `payload.bin`).
 - [x] **Живой RAM-rehearsal и граница CMAC (2026-12-03, live):**
       с разрешения владельца выполнены upload (14 069 Б, 1759 блоков,
       sha256 `b42c2cc8…`), `M6R`-readback (совпал) и `ramboot`. Маркеры

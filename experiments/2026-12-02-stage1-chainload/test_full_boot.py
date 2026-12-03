@@ -163,7 +163,7 @@ def build_os(ram_boot: bool = False,
     linker = "os_skeleton_ram.ld" if link_ram else "os_skeleton.ld"
     size_flags = (["-ffunction-sections", "-fdata-sections",
                    "-Wl,--gc-sections"] if link_ram else [])
-    opt = "-Os" if h4 else "-O2"
+    opt = "-Os" if (h4 or link_ram) else "-O2"
     # No IT blocks: Unicorn 2.1.4 mis-tracks ITSTATE after a 4-instruction
     # IT block and then rejects the following conditional B.W as invalid.
     # The live builder uses the same flags so rehearsal == flown image.
@@ -177,6 +177,7 @@ def build_os(ram_boot: bool = False,
          str(HERE / "os_startup.S"), str(HERE / "os_skeleton.c"),
          str(HERE / "os_libc.c"), str(HERE / "ble_hci.c"),
          str(HERE / "ble_gatts.c"),
+         str(HERE / "ble_dfu.c"),
          str(CMAC / "cmac_cmi.c"),
          str(STAGE1 / "qspi_stage1.c"),
          str(STAGE1 / "qspi_stage1_boot.c"), str(CMAC / "cmac_boot.c"),

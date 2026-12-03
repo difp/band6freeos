@@ -95,15 +95,17 @@ CC=/home/ordin/.cargo/bin/cc ./build.sh
 |---|---|
 | [`stage1_boot_test.c`](stage1_boot_test.c) | **64 проверки PASS** на 32-МиБ модели |
 | [`test_stage1_jump.py`](test_stage1_jump.py) | **16 проверок PASS** под Unicorn |
-| [`test_full_boot.py`](test_full_boot.py) | **78 проверок PASS**: полный путь до C-ОС, включая CMAC, NVMS, BLE bring-up и реальный дамп |
+| [`test_full_boot.py`](test_full_boot.py) | **119 проверок PASS**: полный путь до C-ОС, включая CMAC, NVMS, BLE bring-up и реальный дамп |
 | [`ble_hci_test.c`](ble_hci_test.c) | **304 проверки PASS**: H:4-разбор, bring-up, advertising, scanning, extended advertising и LE Meta против статического и динамического CMAC-пира, маршрутизация ACL и disconnect |
 | [`ble_att_test.c`](ble_att_test.c) | **70 проверок PASS**: ATT-кодек, L2CAP-пересборка, GATT-обнаружение, чтение/запись и уведомления |
 | [`ble_gatts_test.c`](ble_gatts_test.c) | **96 проверок PASS**: сервер ATT, discovery, MTU, чтение/запись, CCCD, notify/indicate, фрагменты и ошибки |
-| [`test_slot_image.py`](test_slot_image.py) | **12 проверок PASS**: сборка/проверка слота A |
-| `dfu check-boot` | PASS |
-| `check_ram_ivt.py` | PASS (RAM-таблица векторов и заглушка) |
+| [`ble_dfu_test.c`](ble_dfu_test.c) | **95 проверок PASS**: CRC-32, transfer state machine, границы, ошибки, notify и MTU 185 |
+| [`nvms_record_test.c`](../2026-12-03-nvms/nvms_record_test.c) | **84 проверки PASS**: record map и stock-fallback |
+| [`test_live_dump.py`](../2026-12-03-nvms/test_live_dump.py) | **12 проверок PASS**: живой дамп раздела 2 |
+| [`test_slot_image.py`](test_slot_image.py) | **26 проверок PASS**: сборка/проверка слота A |
+| `check_ram_ivt.py` | **9 проверок PASS** (RAM-таблица векторов и заглушка) |
 
-`build.sh` целиком — **736 проверок PASS, 0 FAIL** (752 с проверкой
+`build.sh` целиком — **895 проверок PASS, 0 FAIL** (911 с проверкой
 карты NVMS, когда доступен `payload.bin`).
 
 Хостовый тест покрывает: валидный план и handoff, битый magic/CRC,
@@ -379,6 +381,47 @@ ACL, Disconnect Complete, повторного advertising и отказа об�
 на хосте/Unicorn. Pairing/encryption нет, поэтому все атрибуты открыты
 любому подключившемуся центральному устройству.
 
+## BLE-сервис передачи образа (2026-12-04, offline)
+
+[`ble_dfu.c`](ble_dfu.c) / [`ble_dfu.h`](ble_dfu.h) — MIT-сервис
+`0xFEE0`, который принимает образ по GATT и проверяет его CRC-32:
+
+```text
+0xFEE0  service
+0xFEE1  control   write          BEGIN / END / ABORT
+0xFEE2  data      write-no-rsp   последовательные байты образа
+0xFEE3  status    read + notify  state, error, flags, offset, total, crc
+```
+
+`BEGIN` несёт `total(4 LE) | crc32(4 LE)`; CRC — обычный отражённый
+CRC-32 (полином `0xEDB88320`, init/final `0xFFFFFFFF`). Байты `DATA`
+добавляются в порядке прихода, `END` сверяет длину и CRC. Статус — 16
+байт: `state, error, flags(verified/stored), dropped, offset, total,
+running_crc`; ошибки различают длину, состояние, переполнение, CRC,
+короткий образ, отказ sink и неизвестный opcode. `ABORT` возвращает
+автомат в `ABORTED`, `BEGIN` разрешён повторно и сбрасывает смещение.
+
+Граница безопасности проходит по sink: ядро передачи **никогда** не
+касается flash, `Pp`, слотов и счётчиков. В ОС сейчас подключён
+verify-only sink: полный образ принимается и проверяется по CRC, но не
+сохраняется и не устанавливается; ёмкость ограничена 256 КиБ. RAM-sink
+используется в тестах. Когда появится проверенный QSPI-драйвер, замена
+sink на запись неактивного слота — единственное изменение протокола.
+
+Сервис добавлен в ОС четвёртым; `os_loop()` отправляет status-notify
+после `BEGIN`, каждого чанка и `END`. RAM-образ вырос с 12 487 до
+13 203 байт и по-прежнему помещается в 14-КиБ окно; RAM-сборки теперь
+собираются с `-Os`, потому что окно жёсткое.
+
+[`ble_dfu_test.c`](ble_dfu_test.c) — **95 проверок**: векторы CRC-32,
+раскладка handle’ов, полная передача в RAM, инкрементальный CRC, неверный
+CRC, короткий образ, границы и переполнение, порядок/рестарт, `ABORT`,
+отказ sink, ошибки control point, verify-only sink, notify + CCCD,
+MTU 185 с чанками по 181 байту и терминальное состояние.
+
+Это **не** живая передача: транспорт до CMAC проверен отдельно, а
+flash-запись образа остаётся за G3/G4.
+
 ## Слот A целиком
 
 [`slot_image.py`](slot_image.py) собирает и проверяет образ, который
@@ -454,7 +497,7 @@ PASS: uploaded OS marker  [0x600dc0de]
 8–10, 24 проверки): порядок блоков, курсор, границы окна, запрет записи
 без arm, `M6S` и pass-through в настоящий гейт. `build.sh` собирает
 артефакты и печатает план (`live_ramboot.py --stage plan`); полный
-прогон — **722 PASS, 0 FAIL** без `payload.bin`.
+прогон — **895 PASS, 0 FAIL** без `payload.bin`.
 
 Живой раннер — [`live_ramboot.py`](../2026-12-02-qspi-read/live_ramboot.py),
 стадии `plan → install → upload → verify → boot` (плюс `restore`).

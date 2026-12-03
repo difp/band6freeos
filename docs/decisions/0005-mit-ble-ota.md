@@ -52,13 +52,16 @@ path is offline only. The full decision matrix is in
    and load the device's factory CMAC image from the stock slot, then speak
    HCI over a clean-room CMI transport. The datasheet §14.1/§14.2.1 gives
    HCI, and the vendor `ble_mgr` is the host, not the controller. The packet
-   layer is asymmetric: host commands use the vendor frame
-   `05|a0|a1|a2|len|payload` (builder `0x1401b8`, TX wrapper `0x1410ec`),
-   while the CMAC TX path `0x1d86` emits ordinary H:4 events/ACL. The blob is not redistributed. The transport ring is
+   layer is ordinary H:4 in both directions: the RX parser `0x995c`
+   accepts `01|opcode|plen|params` and `02|handle|len|data`, and the TX
+   path `0x1d86` emits H:4 events/ACL.  The vendor frame
+   `05|a0|a1|a2|len|payload` belongs to the controller's internal queue
+   (builder `0x1401b8`, wrapper `0x1410ec`, dispatcher `0x95b8`/`0x4254`),
+   not the mailbox wire format (corrected 2026-12-03). The blob is not redistributed. The transport ring is
    decoded: two 0x200-byte ring blocks (`0x0084ffe8`, `0x008501e8`), header
    `magic(0xa55a)/flags/wr/rd`, a 504-byte stream, a PDC signal and the
    `CMAC2SYS` IRQ ([docs/cmi-hci-transport.md](../cmi-hci-transport.md)).
-   In that frame `a0` is a channel class: `0x0805` is an HCI command with
+   In the internal frame `a0` is a channel class: `0x0805` is an HCI command with
    the opcode in `a2` and the CMAC connection index in `a1`; `0x0806` is an
    event; `0x0801..0x0804` are data. The mapping is confirmed by 16 exact
    standard HCI parameter lengths and by the 18-entry opcode table at

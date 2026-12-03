@@ -43,6 +43,13 @@ echo "== host tests: GATT server =="
 /tmp/ble_gatts_test
 
 echo
+echo "== host tests: BLE firmware transfer =="
+"$CC" -std=c99 -O2 -Wall -Wextra -Werror -I "$CMAC" -I "$HERE" \
+    "$HERE/ble_dfu_test.c" "$HERE/ble_dfu.c" "$HERE/ble_gatts.c" \
+    "$CMAC/cmac_cmi.c" -o /tmp/ble_dfu_test
+/tmp/ble_dfu_test
+
+echo
 echo "== host tests: NVMS record reader =="
 "$CC" -std=c99 -O2 -Wall -Wextra -Werror \
     "$ROOT/experiments/2026-12-03-nvms/nvms_record.c" \
@@ -97,6 +104,12 @@ echo "== ARM compile: GATT server =="
 "$ARM_BIN/arm-zephyr-eabi-gcc" -mcpu=cortex-m33 -mthumb -nostdlib \
     -ffreestanding -fno-builtin -fno-stack-protector -O2 -Wall -Wextra \
     -I "$CMAC" -I "$HERE" -c "$HERE/ble_gatts.c" -o /tmp/ble_gatts_arm.o
+
+echo
+echo "== ARM compile: BLE firmware transfer =="
+"$ARM_BIN/arm-zephyr-eabi-gcc" -mcpu=cortex-m33 -mthumb -nostdlib \
+    -ffreestanding -fno-builtin -fno-stack-protector -O2 -Wall -Wextra \
+    -I "$CMAC" -I "$HERE" -c "$HERE/ble_dfu.c" -o /tmp/ble_dfu_arm.o
 
 echo
 echo "== RAM vector table =="

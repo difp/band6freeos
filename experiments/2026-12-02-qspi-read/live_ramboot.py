@@ -167,7 +167,9 @@ def build_artifacts(diag_cmi: bool = False, diag_h4: bool = False
     WORK.mkdir(parents=True, exist_ok=True)
     elf = WORK / "os_ram.elf"
     raw = WORK / "os_ram.bin"
-    opt = "-Os" if diag_h4 else "-O2"
+    # The RAM rehearsal has a hard 14 KiB code window; size matters more
+    # than speed there.
+    opt = "-Os"
     extra = ["-DOS_DIAG_CMI"] if (diag_cmi or diag_h4) else []
     if diag_h4:
         extra += ["-DOS_DIAG_H4", "-DBLE_HCI_TX_H4"]
@@ -187,6 +189,7 @@ def build_artifacts(diag_cmi: bool = False, diag_h4: bool = False
          "-T", OS / "os_skeleton_ram.ld", "-o", elf,
          OS / "os_startup.S", OS / "os_skeleton.c",
          OS / "os_libc.c", OS / "ble_hci.c", OS / "ble_gatts.c",
+         OS / "ble_dfu.c",
          CMAC / "cmac_cmi.c", STAGE1 / "qspi_stage1.c",
          STAGE1 / "qspi_stage1_boot.c", CMAC / "cmac_boot.c",
          CMAC / "cmac_pdc.c",
