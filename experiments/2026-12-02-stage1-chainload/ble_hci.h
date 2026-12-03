@@ -109,10 +109,19 @@ typedef struct {
     cmi_t cmi;
     cmi_stream_t rx;
 
+    /* Optional consumer for controller ACL packets.  ble_hci_poll() owns the
+     * single H:4 stream, so ACL data must be handed off here instead of
+     * letting a second layer pump the same ring.  A negative return puts the
+     * link into BLE_HCI_ERROR. */
+    int (*acl_cb)(void *arg, const uint8_t *pkt, uint16_t len);
+    void *acl_arg;
+
     enum ble_hci_state state;
     enum ble_hci_seq seq;
     uint16_t pending_opcode;
     uint8_t last_status;
+    uint32_t disconnects;
+    uint8_t last_disconn_reason;
 
     uint8_t version[8];   /* hci_version, hci_revision(2), lmp_version,
                              manufacturer(2), lmp_subversion(2) */
@@ -193,6 +202,14 @@ int ble_hci_start(ble_hci_t *b);
  * on success returns to READY and sets caps_valid.  A controller that
  * rejects a command leaves caps_valid at 0 instead of entering ERROR. */
 int ble_hci_probe_caps(ble_hci_t *b);
+
+/* Route controller ACL packets to a consumer.  Passing NULL detaches.  The
+ * callback receives one complete H:4 packet (type 0x02) and must copy what
+ * it needs before returning. */
+void ble_hci_set_acl_handler(ble_hci_t *b,
+                             int (*cb)(void *arg, const uint8_t *pkt,
+                                       uint16_t len),
+                             void *arg);
 
 /* Start legacy advertising after READY.  `adv`/`scan` are raw AD structures
  * (up to 31 bytes each); NULL with length 0 means empty. */

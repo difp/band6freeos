@@ -96,13 +96,15 @@ CC=/home/ordin/.cargo/bin/cc ./build.sh
 | [`stage1_boot_test.c`](stage1_boot_test.c) | **64 проверки PASS** на 32-МиБ модели |
 | [`test_stage1_jump.py`](test_stage1_jump.py) | **16 проверок PASS** под Unicorn |
 | [`test_full_boot.py`](test_full_boot.py) | **78 проверок PASS**: полный путь до C-ОС, включая CMAC, NVMS, BLE bring-up и реальный дамп |
-| [`ble_hci_test.c`](ble_hci_test.c) | **284 проверки PASS**: H:4-разбор, bring-up, advertising, scanning, extended advertising и LE Meta против статического и динамического CMAC-пира |
+| [`ble_hci_test.c`](ble_hci_test.c) | **304 проверки PASS**: H:4-разбор, bring-up, advertising, scanning, extended advertising и LE Meta против статического и динамического CMAC-пира, маршрутизация ACL и disconnect |
 | [`ble_att_test.c`](ble_att_test.c) | **70 проверок PASS**: ATT-кодек, L2CAP-пересборка, GATT-обнаружение, чтение/запись и уведомления |
+| [`ble_gatts_test.c`](ble_gatts_test.c) | **96 проверок PASS**: сервер ATT, discovery, MTU, чтение/запись, CCCD, notify/indicate, фрагменты и ошибки |
 | [`test_slot_image.py`](test_slot_image.py) | **12 проверок PASS**: сборка/проверка слота A |
 | `dfu check-boot` | PASS |
 | `check_ram_ivt.py` | PASS (RAM-таблица векторов и заглушка) |
 
-`build.sh` целиком — **619 проверок PASS, 0 FAIL**.
+`build.sh` целиком — **736 проверок PASS, 0 FAIL** (752 с проверкой
+карты NVMS, когда доступен `payload.bin`).
 
 Хостовый тест покрывает: валидный план и handoff, битый magic/CRC,
 чётный reset, SP вне SRAM, слишком большой payload, отсутствующий CMAC,
@@ -329,6 +331,54 @@ Error Response, notification, Find Information, отказ MTU, пострани
 Это **не** живая проверка: ни CMAC, ни реальное соединение не
 участвовали. Передача данных на браслете появится только после G3/G4.
 
+## GATT-сервер и цикл соединения (2026-12-03, offline)
+
+[`ble_gatts.c`](ble_gatts.c) — серверная сторона ATT поверх того же
+CMI/ACL-пути. Таблица атрибутов собирается из компактного описания
+сервисов, handle’ы назначаются по порядку с `0x0001`:
+
+```text
+service declaration 0x2800  (value = UUID сервиса)
+  characteristic declaration 0x2803 (props, value handle, UUID)
+  characteristic value
+  CCCD 0x2902 (если есть notify/indicate)
+```
+
+Поддержаны Exchange MTU, Find Information, Find By Type Value,
+Read By Type, Read By Group Type, Read, Read Blob, Write, Write Command,
+Handle Value Confirmation; остальное получает ATT Error Response с
+корректным кодом (`0x01`, `0x02`, `0x03`, `0x06`, `0x07`, `0x0A`, `0x0D`).
+Ответы режутся по MTU, длинные значения читаются через Read Blob,
+CCCD хранит подписку, notify/indicate учитывают её и MTU−3.
+
+Одна важная деталь архитектуры: у HCI и ATT не может быть двух
+независимых `cmi_stream`, иначе они вычитывают пакеты друг друга.
+`ble_hci_poll()` теперь единственный владелец H:4-потока и отдаёт
+ACL-пакеты через `ble_hci_set_acl_handler()`. Там же разбирается
+Disconnect Complete (`0x05`): связь возвращается в `READY`, а ОС
+перезапускает advertising.
+
+В ОС добавлены три сервиса: GAP (`0x1800`, имя и appearance),
+Device Information (`0x180A`, производитель/модель/прошивка) и
+vendor-сервис `0x1234` с control point (write + read-back) и telemetry
+(notify + indicate + CCCD). `os_main()` после health-gate входит в
+`os_loop()`: поднимает сервер на Connection Complete, отдаёт ACL в
+`ble_gatts_rx()`, зеркалит запись control point в telemetry-notification
+и после disconnect снова включает advertising. Ошибка канала завершает
+цикл и оставляет сброс watchdog’у.
+
+[`ble_gatts_test.c`](ble_gatts_test.c) — 96 проверок: раскладка handle’ов,
+MTU и clamping, все discovery-запросы (включая 128-битный UUID),
+Read/Read Blob с усечением по MTU, запись с ответом и без, CCCD,
+notification, indication + confirm, фрагментированный ACL, ошибки,
+игнорирование чужого connection handle и очистка подписок при detach.
+В [`ble_hci_test.c`](ble_hci_test.c) добавлены 20 проверок маршрутизации
+ACL, Disconnect Complete, повторного advertising и отказа обработчика.
+
+Это **не** живая проверка: сервер и цикл собраны и проверены только
+на хосте/Unicorn. Pairing/encryption нет, поэтому все атрибуты открыты
+любому подключившемуся центральному устройству.
+
 ## Слот A целиком
 
 [`slot_image.py`](slot_image.py) собирает и проверяет образ, который
@@ -369,8 +419,8 @@ flash; все функции QSPI-записи — в `.ramfunc`
 - Образ **не записан и не загружался**. Собственный QSPI write HAL
   проверен только моделью и Unicorn; живой DA1469x его ещё не видел.
 - Нет настоящей ОС: скелет проверяет контракт, CMAC boot, BLE bring-up,
-  включение advertising и mark-healthy, но не планировщик и драйверы.
-  Сканирование, extended advertising и ATT/GATT есть как библиотеки с
+  включение advertising, GATT-сервер и mark-healthy, но не планировщик
+  и драйверы. Сканирование и extended advertising есть как библиотеки с
   хостовыми тестами, но ОС их пока не использует; NimBLE не подключён.
 - CMAC-регистры и CMI-рукопожатие в тесте смоделированы; H:4-события
   пира подготовлены тестом, M0+ не исполнялся. Живые тайминги QSPIC,
@@ -394,9 +444,11 @@ flash; все функции QSPI-записи — в `.ramfunc`
 | [`test_stage1_jump.py`](test_stage1_jump.py) | Unicorn-тест трамплина |
 | [`test_full_boot.py`](test_full_boot.py) | полный путь plan → CMAC → C-ОС → mark_healthy |
 | [`plan_tool.c`](plan_tool.c) | хостовый план на 32-МиБ модели |
-| [`os_skeleton.c`](os_skeleton.c) | C-ОС: handoff, CMAC, mark_healthy |
+| [`os_skeleton.c`](os_skeleton.c) | C-ОС: handoff, CMAC, GATT-сервисы, BLE-цикл, mark_healthy |
 | [`os_startup.S`](os_startup.S) / [`os_skeleton.ld`](os_skeleton.ld) | векторы, BSS, линковка в `0x16022400` |
-| [`ble_hci.h`](ble_hci.h) / [`ble_hci.c`](ble_hci.c) | MIT-модуль bring-up: Reset → Read Local Version → Read BD_ADDR поверх CMI |
+| [`ble_hci.h`](ble_hci.h) / [`ble_hci.c`](ble_hci.c) | MIT-модуль bring-up: Reset → Read Local Version → Read BD_ADDR поверх CMI, ACL-маршрутизация и disconnect |
+| [`ble_gatts.h`](ble_gatts.h) / [`ble_gatts.c`](ble_gatts.c) | MIT GATT-сервер: таблица атрибутов, ATT-запросы, CCCD, notify/indicate |
+| [`ble_gatts_test.c`](ble_gatts_test.c) | 96 хостовых проверок сервера |
 | [`slot_image.py`](slot_image.py) | сборка/проверка/извлечение образа слота A |
 | [`test_slot_image.py`](test_slot_image.py) | негативные тесты раскладки слота |
 | [`os_libc.c`](os_libc.c) | freestanding `memcpy`/`memset`/`memcmp`/`memmove` |

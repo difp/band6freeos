@@ -334,6 +334,17 @@ int ble_hci_probe_caps(ble_hci_t *b)
     return 0;
 }
 
+void ble_hci_set_acl_handler(ble_hci_t *b,
+                             int (*cb)(void *arg, const uint8_t *pkt,
+                                       uint16_t len),
+                             void *arg)
+{
+    if (b == NULL)
+        return;
+    b->acl_cb = cb;
+    b->acl_arg = arg;
+}
+
 int ble_hci_advertise(ble_hci_t *b,
                       const uint8_t *adv, uint8_t adv_len,
                       const uint8_t *scan, uint8_t scan_len)
@@ -589,6 +600,24 @@ static int handle_event(ble_hci_t *b, const cmi_event_t *ev)
     if (ev->code == CMI_EVT_LE_META)
         return handle_le_meta(b, ev);
 
+    if (ev->code == 0x05) {            /* Disconnect Complete */
+        uint16_t handle;
+
+        if (ev->plen < 4)
+            return -1;
+        handle = (uint16_t)((uint16_t)ev->params[1] |
+                            ((uint16_t)ev->params[2] << 8));
+        if (handle != b->conn_handle)
+            return 0;
+        b->last_disconn_reason = ev->params[3];
+        b->disconnects++;
+        b->pending_opcode = 0;
+        b->seq = BLE_HCI_SEQ_NONE;
+        b->conn_handle = 0;
+        b->state = BLE_HCI_READY;
+        return 0;
+    }
+
     if (ev->code == 0x0Fu) {          /* Command Status */
         uint16_t opcode;
         uint8_t status;
@@ -705,6 +734,14 @@ int ble_hci_poll(ble_hci_t *b)
         {
             cmi_event_t ev;
 
+            if (b->rx.type == CMI_H4_ACL) {
+                if (b->acl_cb != NULL &&
+                    b->acl_cb(b->acl_arg, b->rx.pkt, b->rx.pkt_len) < 0) {
+                    b->state = BLE_HCI_ERROR;
+                    return -1;
+                }
+                continue;
+            }
             if (cmi_event_parse(b->rx.pkt, b->rx.pkt_len, &ev) != 0 ||
                 handle_event(b, &ev) != 0) {
                 b->state = BLE_HCI_ERROR;

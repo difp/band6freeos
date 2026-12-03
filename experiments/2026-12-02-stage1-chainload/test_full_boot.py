@@ -144,6 +144,7 @@ def build_os() -> pathlib.Path:
          "-I", str(HERE.parent / "2026-12-03-nvms"),
          str(HERE / "os_startup.S"), str(HERE / "os_skeleton.c"),
          str(HERE / "os_libc.c"), str(HERE / "ble_hci.c"),
+         str(HERE / "ble_gatts.c"),
          str(CMAC / "cmac_cmi.c"),
          str(STAGE1 / "qspi_stage1.c"),
          str(STAGE1 / "qspi_stage1_boot.c"), str(CMAC / "cmac_boot.c"),

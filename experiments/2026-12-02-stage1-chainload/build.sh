@@ -36,6 +36,13 @@ echo "== host tests: ATT/GATT client =="
 /tmp/ble_att_test
 
 echo
+echo "== host tests: GATT server =="
+"$CC" -std=c99 -O2 -Wall -Wextra -Werror -I "$CMAC" -I "$HERE" \
+    "$HERE/ble_gatts_test.c" "$HERE/ble_gatts.c" "$CMAC/cmac_cmi.c" \
+    -o /tmp/ble_gatts_test
+/tmp/ble_gatts_test
+
+echo
 echo "== host tests: NVMS record reader =="
 "$CC" -std=c99 -O2 -Wall -Wextra -Werror \
     "$ROOT/experiments/2026-12-03-nvms/nvms_record.c" \
@@ -80,6 +87,12 @@ echo "== ARM compile: ATT/GATT client =="
 "$ARM_BIN/arm-zephyr-eabi-gcc" -mcpu=cortex-m33 -mthumb -nostdlib \
     -ffreestanding -fno-builtin -fno-stack-protector -O2 -Wall -Wextra \
     -I "$CMAC" -I "$HERE" -c "$HERE/ble_att.c" -o /tmp/ble_att_arm.o
+
+echo
+echo "== ARM compile: GATT server =="
+"$ARM_BIN/arm-zephyr-eabi-gcc" -mcpu=cortex-m33 -mthumb -nostdlib \
+    -ffreestanding -fno-builtin -fno-stack-protector -O2 -Wall -Wextra \
+    -I "$CMAC" -I "$HERE" -c "$HERE/ble_gatts.c" -o /tmp/ble_gatts_arm.o
 
 echo
 echo "== RAM vector table =="

@@ -289,6 +289,24 @@ static int peer_probe(ble_hci_t *b, cmi_mbox_t *out, cmi_mbox_t *in)
     return ble_hci_ready(b) ? 1 : 0;
 }
 
+static uint8_t acl_seen[64];
+static uint16_t acl_seen_len;
+static int acl_mode;              /* 0 copy, 1 fail */
+static int acl_calls;
+
+static int acl_capture(void *arg, const uint8_t *pkt, uint16_t len)
+{
+    (void)arg;
+    acl_calls++;
+    if (acl_mode == 1)
+        return -1;
+    if (len > sizeof(acl_seen))
+        return -1;
+    memcpy(acl_seen, pkt, len);
+    acl_seen_len = len;
+    return 0;
+}
+
 int main(void)
 {
     cmi_mbox_t host_out, host_in;
@@ -1185,6 +1203,82 @@ int main(void)
             check("offset past the event rejected",
                   cmi_le_ext_adv_report_parse(&meta, meta.plen, &r2) == -1);
         }
+    }
+
+    printf("\n21. ACL routing and disconnection\n");
+    {
+        static const uint8_t conn_cc[] = {
+            0x04, 0x3E, 0x13, 0x01, 0x00, 0x40, 0x00, 0x00, 0x00,
+            0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
+            0x06, 0x00, 0x00, 0x00, 0xC8, 0x00, 0x00
+        };
+        static const uint8_t conn2_cc[] = {
+            0x04, 0x3E, 0x13, 0x01, 0x00, 0x41, 0x00, 0x00, 0x00,
+            0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
+            0x06, 0x00, 0x00, 0x00, 0xC8, 0x00, 0x00
+        };
+        static const uint8_t disc[] = {
+            0x04, 0x05, 0x04, 0x00, 0x40, 0x00, 0x13
+        };
+        static const uint8_t acl[] = {
+            0x02, 0x40, 0x00, 0x06, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
+        };
+        static const uint8_t acl2[] = {
+            0x02, 0x41, 0x00, 0x02, 0x00, 0xAA, 0xBB
+        };
+
+        memset(acl_seen, 0, sizeof(acl_seen));
+        acl_seen_len = 0;
+        acl_calls = 0;
+        acl_mode = 0;
+        check("bring-up to READY", peer_bringup(&ble, &host_out, &host_in) == 1);
+        check("advertising starts",
+              ble_hci_advertise(&ble, (const uint8_t *)"\x02\x01\x06", 3,
+                                NULL, 0) == 0 &&
+              run_peer(&ble, &host_out, &host_in, BLE_HCI_ADVERTISING) == 1);
+
+        peer_send(&host_in, conn_cc, sizeof(conn_cc));
+        check("connection complete accepted", ble_hci_poll(&ble) == 1);
+        check("link is connected", ble_hci_connected(&ble));
+        check("connection handle kept", ble.conn_handle == 0x0040);
+        check("connection interval kept", ble.conn_interval == 6);
+
+        ble_hci_set_acl_handler(&ble, acl_capture, NULL);
+        peer_send(&host_in, acl, sizeof(acl));
+        check("ACL packet consumed by the handler",
+              ble_hci_poll(&ble) == 1);
+        check("callback called once", acl_calls == 1);
+        check("callback saw the whole H:4 packet",
+              acl_seen_len == sizeof(acl) &&
+              memcmp(acl_seen, acl, sizeof(acl)) == 0);
+
+        peer_send(&host_in, disc, sizeof(disc));
+        check("disconnect accepted", ble_hci_poll(&ble) == 1);
+        check("disconnect returns to READY", ble_hci_ready(&ble));
+        check("disconnect counter", ble.disconnects == 1);
+        check("disconnect reason kept", ble.last_disconn_reason == 0x13);
+        check("connection handle cleared", ble.conn_handle == 0);
+
+        check("advertising restarts after disconnect",
+              ble_hci_advertise(&ble, (const uint8_t *)"\x02\x01\x06", 3,
+                                NULL, 0) == 0 &&
+              run_peer(&ble, &host_out, &host_in, BLE_HCI_ADVERTISING) == 1);
+        peer_send(&host_in, conn2_cc, sizeof(conn2_cc));
+        check("second connection accepted", ble_hci_poll(&ble) == 1 &&
+              ble.conn_handle == 0x0041);
+
+        ble_hci_set_acl_handler(&ble, NULL, NULL);
+        acl_calls = 0;
+        peer_send(&host_in, acl2, sizeof(acl2));
+        check("ACL without a handler is ignored", ble_hci_poll(&ble) == 1);
+        check("no callback with no handler", acl_calls == 0);
+        check("link stays connected", ble_hci_connected(&ble));
+
+        acl_mode = 1;
+        ble_hci_set_acl_handler(&ble, acl_capture, NULL);
+        peer_send(&host_in, acl2, sizeof(acl2));
+        check("handler failure puts the link into ERROR",
+              ble_hci_poll(&ble) == -1 && ble.state == BLE_HCI_ERROR);
     }
 
     printf("\n%d checks, %d failure(s)\n", checks, failures);

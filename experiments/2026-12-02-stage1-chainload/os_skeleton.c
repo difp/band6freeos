@@ -14,6 +14,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "ble_hci.h"
+#include "ble_gatts.h"
 #include "cmac_boot.h"
 #include "nvms_record.h"
 #include "qspi_stage1_boot.h"
@@ -172,6 +173,101 @@ static const cmac_hal_t cmac_hal = {
 /* Kept out of the stack: the reassembler alone is >512 bytes. */
 static ble_hci_t os_ble;
 
+/* ---- GATT services ---------------------------------------------------- */
+
+/* A small, self-describing peripheral: GAP + Device Information + one
+ * vendor service with a write/read control point and a notifying telemetry
+ * characteristic.  Pairing/encryption is a later step, so the attributes
+ * are open to any connected central. */
+static uint8_t os_device_name[] = "Mi Band 6 OS";
+static uint8_t os_appearance[2] = { 0xC1, 0x00 };      /* sports watch */
+static uint8_t os_manufacturer[] = "OpenBand";
+static uint8_t os_model[] = "Mi Band 6";
+static uint8_t os_control[32];
+static uint8_t os_telemetry[] = "idle";
+
+static const uint8_t os_uuid_gap[2]   = { 0x00, 0x18 };
+static const uint8_t os_uuid_dis[2]   = { 0x0A, 0x18 };
+static const uint8_t os_uuid_custom[2] = { 0x34, 0x12 };
+static const uint8_t os_uuid_name[2]  = { 0x00, 0x2A };
+static const uint8_t os_uuid_app[2]   = { 0x01, 0x2A };
+static const uint8_t os_uuid_man[2]   = { 0x29, 0x2A };
+static const uint8_t os_uuid_model[2] = { 0x24, 0x2A };
+static const uint8_t os_uuid_fw[2]    = { 0x26, 0x2A };
+static const uint8_t os_uuid_ctl[2]   = { 0x01, 0x40 };
+static const uint8_t os_uuid_tel[2]   = { 0x02, 0x40 };
+
+static ble_gatts_t os_gatt;
+static uint8_t os_echo[32];
+static uint16_t os_echo_len;
+static volatile uint8_t os_echo_pending;
+
+static int os_fw_read(void *ctx, uint16_t handle, uint8_t *dst, uint16_t max,
+                      uint16_t *len)
+{
+    static const char fw[] = "0.1.0";
+
+    (void)ctx;
+    (void)handle;
+    if (max < sizeof(fw) - 1u)
+        return -1;
+    memcpy(dst, fw, sizeof(fw) - 1u);
+    *len = (uint16_t)(sizeof(fw) - 1u);
+    return 0;
+}
+
+/* Read the last control command back to the central and, once the write
+ * response is out, mirror it as a telemetry notification. */
+static int os_control_write(void *ctx, uint16_t handle, const uint8_t *src,
+                            uint16_t len)
+{
+    (void)ctx;
+    (void)handle;
+    if (len > sizeof(os_echo))
+        return BLE_ATT_ERR_INVALID_VALUE_LENGTH;
+    if (len != 0)
+        memcpy(os_echo, src, len);
+    os_echo_len = len;
+    os_echo_pending = 1;
+    return 0;
+}
+
+static const ble_gatts_char_def_t os_gap_chars[] = {
+    { os_uuid_name, 2, BLE_GATT_PROP_READ, os_device_name,
+      (uint16_t)(sizeof(os_device_name) - 1u), 0, 0, NULL, NULL, NULL },
+    { os_uuid_app, 2, BLE_GATT_PROP_READ, os_appearance, 2, 0, 0,
+      NULL, NULL, NULL }
+};
+
+static const ble_gatts_char_def_t os_dis_chars[] = {
+    { os_uuid_man, 2, BLE_GATT_PROP_READ, os_manufacturer,
+      (uint16_t)(sizeof(os_manufacturer) - 1u), 0, 0, NULL, NULL, NULL },
+    { os_uuid_model, 2, BLE_GATT_PROP_READ, os_model,
+      (uint16_t)(sizeof(os_model) - 1u), 0, 0, NULL, NULL, NULL },
+    { os_uuid_fw, 2, BLE_GATT_PROP_READ, NULL, 0, 0, 0,
+      NULL, os_fw_read, NULL }
+};
+
+static const ble_gatts_char_def_t os_custom_chars[] = {
+    { os_uuid_ctl, 2, BLE_GATT_PROP_READ | BLE_GATT_PROP_WRITE, os_control,
+      0, sizeof(os_control), 0, NULL, NULL, os_control_write },
+    { os_uuid_tel, 2, BLE_GATT_PROP_READ | BLE_GATT_PROP_NOTIFY |
+                      BLE_GATT_PROP_INDICATE, os_telemetry,
+      (uint16_t)(sizeof(os_telemetry) - 1u), 0, 1, NULL, NULL, NULL }
+};
+
+static const ble_gatts_service_def_t os_gatt_services[] = {
+    { os_uuid_gap, 2, os_gap_chars, 2 },
+    { os_uuid_dis, 2, os_dis_chars, 3 },
+    { os_uuid_custom, 2, os_custom_chars, 2 }
+};
+
+/* Route controller ACL packets from the single H:4 stream into the server. */
+static int os_acl_rx(void *arg, const uint8_t *pkt, uint16_t len)
+{
+    return ble_gatts_rx((ble_gatts_t *)arg, pkt, len) < 0 ? -1 : 0;
+}
+
 /* Placeholder legacy advertising data: flags + complete local name.  The
  * real product name and service UUIDs are a later product decision. */
 static const uint8_t os_adv_data[] = {
@@ -179,6 +275,48 @@ static const uint8_t os_adv_data[] = {
     0x0C, 0x09,                   /* complete local name, 11 bytes */
     'M', 'i', 'B', 'a', 'n', 'd', '6', '-', 'O', 'S', 'S'
 };
+
+/* Restart advertising after a disconnect. */
+static int os_advertise(void)
+{
+    return ble_hci_advertise(&os_ble, os_adv_data, sizeof(os_adv_data),
+                             NULL, 0);
+}
+
+/* Drain the link and serve GATT until something fails.  A real OS would
+ * sleep on the CMAC interrupt here; the polling loop keeps the first image
+ * simple and is bounded only by the watchdog. */
+static void os_loop(void)
+{
+    int gatt_up = 0;
+
+    for (;;) {
+        int rc = ble_hci_poll(&os_ble);
+
+        if (rc < 0)
+            return;                    /* watchdog / reset decides */
+        if (ble_hci_connected(&os_ble)) {
+            if (!gatt_up) {
+                if (ble_gatts_attach(&os_gatt, &os_ble.cmi,
+                                     os_ble.conn_handle) != 0)
+                    return;
+                gatt_up = 1;
+            }
+            if (os_echo_pending && os_echo_len != 0) {
+                uint16_t h = ble_gatts_char_handle(&os_gatt, 2, 1);
+                os_echo_pending = 0;
+                if (h != 0)
+                    (void)ble_gatts_notify(&os_gatt, h, os_echo,
+                                           os_echo_len);
+            }
+        } else if (gatt_up) {
+            ble_gatts_detach(&os_gatt);
+            gatt_up = 0;
+            if (ble_hci_ready(&os_ble))
+                (void)os_advertise();
+        }
+    }
+}
 
 void os_main(const struct stage1_handoff *h)
 {
@@ -215,13 +353,16 @@ void os_main(const struct stage1_handoff *h)
                  * before the CMAC was released; attach() keeps them. */
                 int rc_ble = -1;
 
+                (void)ble_gatts_init(&os_gatt, os_gatt_services, 3);
                 if (ble_hci_attach(&os_ble,
                         (cmi_mbox_t *)os_addr(CMAC_C2S_ADDR),
-                        (cmi_mbox_t *)os_addr(CMAC_S2C_ADDR)) == 0 &&
-                    ble_hci_start(&os_ble) == 0) {
-                    rc_ble = 0;
-                    for (unsigned i = 0; i < 100000u && rc_ble == 0; i++) {
-                        rc_ble = ble_hci_poll(&os_ble);
+                        (cmi_mbox_t *)os_addr(CMAC_S2C_ADDR)) == 0) {
+                    ble_hci_set_acl_handler(&os_ble, os_acl_rx, &os_gatt);
+                    if (ble_hci_start(&os_ble) == 0) {
+                        rc_ble = 0;
+                        for (unsigned i = 0; i < 100000u && rc_ble == 0; i++) {
+                            rc_ble = ble_hci_poll(&os_ble);
+                        }
                     }
                 }
                 /* Advertising is part of the health gate: a controller that
@@ -258,7 +399,7 @@ void os_main(const struct stage1_handoff *h)
     RESULT[8] = (uint32_t)rc_cmac;
     RESULT[9] = *(const uint32_t *)os_addr(CMAC_IMG_PARAM_ADDR);
     RESULT[10] = *(const uint32_t *)os_addr(CMAC_CTRL_ADDR + 0x10u);
-    for (;;) {
-        /* A real OS enters its scheduler here. */
-    }
+    /* Serve GATT while advertising; a link error leaves the loop and lets
+     * the watchdog reset the band. */
+    os_loop();
 }

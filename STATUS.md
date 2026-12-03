@@ -729,6 +729,25 @@ Updated: 2026-12-03.
       `0x20003d3c` is the crash record. `0x107`/`0x108` are internal CMAC
       app-queue events, not CMI/HCI. See
       [experiments/2026-11-28-cmac/PDC-GLUE.md](experiments/2026-11-28-cmac/PDC-GLUE.md) §5–6.
+- [x] **GATT-сервер и цикл соединения в ОС (2026-12-03, offline):**
+      [`ble_gatts.c`](experiments/2026-12-02-stage1-chainload/ble_gatts.c)
+      собирает ATT-таблицу из описания сервисов (сервис → declaration →
+      value → CCCD), обрабатывает Exchange MTU, Find Information,
+      Find By Type Value, Read/Read Blob, Read By Type, Read By Group Type,
+      Write/Write Command и Handle Value Confirmation, режет ответы по MTU и
+      хранит подписку CCCD. `ble_hci_poll()` стал единственным владельцем
+      H:4-потока: ACL уходит в `ble_hci_set_acl_handler()`, а Disconnect
+      Complete (`0x05`) возвращает связь в `READY`. В ОС добавлены GAP,
+      Device Information и vendor-сервис `0x1234` (control point + telemetry
+      notify/indicate); `os_main()` после health-gate входит в `os_loop()`,
+      поднимает сервер на Connection Complete, зеркалит запись в
+      notification и перезапускает advertising после disconnect.
+      Новые тесты: `ble_gatts_test.c` — **96 PASS** (discovery, 128-битный
+      UUID, MTU/clamping, Read Blob, CCCD, notify/indicate, фрагменты,
+      ошибки), `ble_hci_test.c` — **304 PASS** (+20 на ACL-маршрутизацию и
+      disconnect). `build.sh` — **736 PASS, 0 FAIL**. Это не живой прогон:
+      pairing/encryption нет, все атрибуты открыты подключившемуся.
+      См. [README §GATT-сервер](experiments/2026-12-02-stage1-chainload/README.md).
 
 ## Not validated yet
 
@@ -1035,9 +1054,10 @@ stage-1 `stage1-boot.fw` (52 752 Б, sha256 `22691960…`): 13 секторов,
 (1) живой прогон BLE bring-up и advertising на DA14695 dev kit;
 (2) дописать в слот A ОС (`+0x20000`) и секторы счётчика — это ещё
 ~3 МБ, и текущая 8-байтовая оболочка для этого не годится, нужен
-потоковый путь; (3) подключать библиотеки к ОС: сканирование/extended
-advertising и ATT/GATT уже есть с тестами, но `os_main()` пока только
-рекламируется; дальше — NimBLE или собственный GATT-сервер.
+потоковый путь; (3) продолжать офлайн: GATT-сервер уже подключён к
+`os_main()` (GAP, Device Information, vendor control/telemetry,
+notify/indicate, disconnect → re-advertise), поэтому следующий слой —
+pairing/encryption (SMP), регистрация сервисов Huami-2021 и/или NimBLE.
 G3 (`Pp.update = A`) и G4 (`Pp.active = A`) по-прежнему запрещены:
 по проектной трактовке booter входит в upgrade-слот при
 `active != update`, поэтому G3 — это потенциально первый запуск

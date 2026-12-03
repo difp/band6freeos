@@ -19,7 +19,10 @@ is reused by both.
 > inside the stock payload (`0x15260c`) and documents HCI as its M33
 > interface, so the MIT host + CMI/HCI path is open; the shared-memory ring
 > format is specified and the remaining work is the MIT driver plus one
-> packet-format confirmation. RebbleOS
+> packet-format confirmation. The MIT OS skeleton now brings the controller
+> up, advertises, runs a GATT server (GAP, Device Information, vendor
+> control/telemetry with notify/CCCD) and restarts advertising after a
+> disconnect — all host-tested, not yet run on the band. RebbleOS
 > port data collection: [docs/rebbleos-port.md](docs/rebbleos-port.md).
 
 ## Read this first
