@@ -519,11 +519,11 @@ void os_main(const struct stage1_handoff *h)
             BREADCRUMB(0x24, rc_cmac);
             if (rc_cmac == 0) {
                 /* BLE is mandatory: the image is only healthy once the
-                 * controller advertises.  The factory image implements only
-                 * the LE command subset the stock host uses; the generic
-                 * Reset/Version/BD_ADDR handshake is answered with a
-                 * hardware-error event.  The controller was freshly loaded
-                 * above, so adopt a static address and advertise directly. */
+                 * controller advertises.  The real CMAC image (dumped
+                 * 2026-12-03) does implement Reset, Read Version, Read
+                 * BD_ADDR and the advertising commands, but in a warm
+                 * handoff it services only one command per attach.  Adopt
+                 * a static address and go straight to advertising. */
                 int rc_ble = -1;
 
                 (void)ble_gatts_init(&os_gatt, os_gatt_services, 3);

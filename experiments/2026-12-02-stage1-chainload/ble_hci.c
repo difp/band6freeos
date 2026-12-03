@@ -651,7 +651,7 @@ static int handle_event(ble_hci_t *b, const cmi_event_t *ev)
         return 0;
     }
 
-    if (ev->code == 0x10) {          /* CMAC status-only acknowledgement */
+    if (ev->code == 0x10) {          /* vendor one-byte status event */
         if (ev->plen < 1)
             return -1;
         b->last_status = ev->params[0];
