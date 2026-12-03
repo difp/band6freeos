@@ -534,6 +534,24 @@ Updated: 2026-12-03.
       диспетчеризуется. Следующий снимок — голова очереди `0x20002cc0`
       и объект парсера `0x2000320c`. См.
       [CMAC README §5.6](experiments/2026-11-28-cmac/README.md).
+- [x] **Host→CMAC — H:4, вендорный кадр только внутри CMAC (2026-12-03,
+      офлайн):** парсер приёма `0x995c` (объект `0x2000320c`) разобран
+      целиком: состояние 3 ищет `01 03 0c 00`, состояние 0 читает байт
+      канала (`0x01` команда / `0x02` ACL), затем заголовок, сверяет
+      длину по таблице `0x1597c` и вызывает `0x1c04` (команда) или
+      `0x1b62` (ACL). Значит в кольцо пишется обычный H:4, а
+      `05|a0|a1|a2|len|payload` — внутренняя очередь CMAC
+      (`0x95b8` → `0x4254`). Это объясняет `wr == rd == 0x20`: оба
+      вендорных кадра начинались с `0x05`, парсер уходил в resync и
+      выбрасывал байты; событие `04 10 01 00` — Hardware Error, а не
+      Command Complete. Добавлены `cmi_pack_h4_cmd()` и сборка
+      `BLE_HCI_TX_H4`; офлайн-тест `test_h4_tx.py` показывает, что в
+      C2S первыми уходят `01 03 0c 00` и `01 01 10 00`, образ доходит
+      до `ADVERTISING`. Обе сборки (офлайн и живая) компилируются с
+      `-fno-if-conversion -fno-if-conversion2`: Unicorn 2.1.4 путает
+      ITSTATE и иначе отвергает следующий `B.W`. ACL для GATT-уведомлений
+      пока остаётся вендорным — нужен `cmi_pack_h4_acl()`. См.
+      [CMAC README §5.7](experiments/2026-11-28-cmac/README.md).
 - [ ] **Ключ приложения устарел; RAM-путь держится на токене Zepp Life
       (2026-12-03):** после RAM-прогона браслет отверг сохранённый ключ
       и с хоста, и из Mi Fitness (`10 05 25`, `10 83 07`,
@@ -1093,9 +1111,11 @@ Key facts gathered 2026-11-28 (from the upstream trees at `jwise/…@298b239` an
   The CMI transport is now fully decoded: two 0x200-byte ring blocks at
   `0x0084ffe8` (CMAC→host) / `0x008501e8` (host→CMAC), header
   `magic(0xa55a)/flags/wr/rd`, a 504-byte stream, PDC signal and `CMAC2SYS`
-  IRQ. Host commands use a vendor frame, **not H:4**:
-  `05|a0|a1|a2|len|payload`; the CMAC replies with ordinary H:4
-  events/ACL. See
+  IRQ. Commands on the wire are plain H:4
+  (`01|opcode|plen|params`); the `05|a0|a1|a2|len|payload` envelope is the
+  controller's internal message queue (`0x95b8`/`0x4254`), not the ring
+  format (corrected 2026-12-03; see the CMAC README §5.7). The CMAC
+  replies with ordinary H:4 events/ACL. See
   [docs/cmi-hci-transport.md](docs/cmi-hci-transport.md),
   `experiments/2026-11-28-cmac/cmi_model.py`, the MIT ring driver
   `experiments/2026-11-28-cmac/cmac_cmi.c` and the MIT loader
@@ -1467,10 +1487,13 @@ Short answer to "run/install a first custom image over BLE without opening":
    `CMI_*` registers; `CMI_CODE_BASE_REG` keeps only bits 18:10, so
    `0x20035400` reads back as `0x35400` and `orr 0x800000` yields
    `0x00835400`. The datasheet (§14.1/§14.2.1) says CMAC provides HCI, and
-   the vendor `ble_mgr` is the host, not the controller. The packet layer of
-   `CMAC v1.0.0` is **not H:4**: both sides build
-   `05|a0|a1|a2|len|payload` (builder `0x1401b8`, TX wrapper `0x1410ec`,
-   CMAC TX `0x1d86`). The ring layer and the frame are fully decoded. The
+   the vendor `ble_mgr` is the host, not the controller. The mailbox layer
+   of `CMAC v1.0.0` is plain H:4: the RX parser `0x995c` accepts
+   `01|opcode|plen|params` and `02|handle|len|data`, and the TX path
+   `0x1d86` emits H:4. The `05|a0|a1|a2|len|payload` envelope is the
+   controller's internal queue (builder `0x1401b8`, wrapper `0x1410ec`,
+   dispatcher `0x95b8`/`0x4254`). The ring layer and both layers of the
+   frame are decoded. The
    MIT firmware can read the blob from the untouched stock slot, load it,
    and run NimBLE over a clean-room CMI transport; no Renesas code or blob
    enters the MIT artifact. The transport itself is no longer unknown: two

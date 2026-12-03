@@ -146,8 +146,11 @@ def counter_record(sequence: int, count: int) -> bytes:
 
 
 def build_os(ram_boot: bool = False,
-             link_ram: bool = False) -> pathlib.Path:
+             link_ram: bool = False,
+             h4: bool = False) -> pathlib.Path:
     tag = "-ramrun" if link_ram else ("-ram" if ram_boot else "")
+    if h4:
+        tag += "-h4"
     elf = WORK / f"os_skeleton{tag}.elf"
     raw = WORK / f"os_skeleton{tag}.bin"
     extra = ["-DOS_MODEL"]
@@ -155,12 +158,19 @@ def build_os(ram_boot: bool = False,
         extra.append("-DOS_RAM_BOOT")
     if link_ram:
         extra.append("-DOS_RAM_LINK")
+    if h4:
+        extra += ["-DOS_DIAG_CMI", "-DOS_DIAG_H4", "-DBLE_HCI_TX_H4"]
     linker = "os_skeleton_ram.ld" if link_ram else "os_skeleton.ld"
     size_flags = (["-ffunction-sections", "-fdata-sections",
                    "-Wl,--gc-sections"] if link_ram else [])
+    opt = "-Os" if h4 else "-O2"
+    # No IT blocks: Unicorn 2.1.4 mis-tracks ITSTATE after a 4-instruction
+    # IT block and then rejects the following conditional B.W as invalid.
+    # The live builder uses the same flags so rehearsal == flown image.
     run([str(TOOL / "arm-zephyr-eabi-gcc"), "-mcpu=cortex-m33", "-mthumb",
          "-nostdlib", "-ffreestanding", "-fno-builtin",
-         "-fno-stack-protector", "-O2", *size_flags, "-I", str(STAGE1),
+         "-fno-stack-protector", "-fno-if-conversion", "-fno-if-conversion2",
+         opt, *size_flags, "-I", str(STAGE1),
          "-I", str(CMAC), "-I", str(HERE), "-Wl,--build-id=none",
          "-T", str(HERE / linker), "-o", str(elf),
          "-I", str(HERE.parent / "2026-12-03-nvms"), *extra,
@@ -419,7 +429,7 @@ def boot_ram(os_payload: bytes, shell: bytes, cmac: bytes, os_sp: int,
              os_vtor: int, counter_a: int, counter_b: int,
              stuck: bool = False, records=None, raw_partition=None,
              os_addr: int | None = None,
-             shell_addr: int = 0x20060000) -> Uc:
+             shell_addr: int = 0x20060000, setup=None) -> Uc:
     """Run the RAM shellcode from SRAM and let it start the OS image."""
     uc = new_uc(stuck)
     if os_addr is None:
@@ -432,6 +442,8 @@ def boot_ram(os_payload: bytes, shell: bytes, cmac: bytes, os_sp: int,
     uc.reg_write(UC_ARM_REG_MSP, 0x2007D000)
     uc.reg_write(UC_ARM_REG_R0, 0xDEAD0000)   # must be ignored
     preload_cmi(uc)
+    if setup is not None:
+        setup(uc)
 
     budget = 40_000_000 if stuck else 4_000_000
     try:

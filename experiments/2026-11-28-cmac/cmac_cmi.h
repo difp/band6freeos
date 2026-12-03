@@ -222,10 +222,23 @@ void cmi_pump(cmi_t *c);
 void cmi_isr(cmi_t *c);
 
 /* Convenience wrapper for an HCI command: a0 = 0x0805, a1 = connection
- * index, a2 = opcode, payload = HCI parameters. */
+ * index, a2 = opcode, payload = HCI parameters.  This is the *internal*
+ * M33 app <-> ble_mgr envelope; it is not what the CMAC mailbox reads. */
 size_t cmi_pack_cmd(uint16_t opcode, uint16_t conn,
                     const uint8_t *params, uint16_t len,
                     uint8_t *out, size_t cap);
+
+/* Plain H:4 command packet, which is what the CMAC mailbox consumer
+ * (factory image 0x995c) actually parses:
+ *
+ *     01 | opcode(2) | plen(1) | params[plen]
+ *
+ * The parser reads the type byte as the channel (0x01 command, 0x02 ACL),
+ * then a 3- or 4-byte header, validates the opcode against the HCI length
+ * table at image 0x1597c and length-checks the payload.  The `05|a0|a1|a2|
+ * len` envelope belongs to the stock M33-side queue, one layer above. */
+size_t cmi_pack_h4_cmd(uint16_t opcode, const uint8_t *params, uint16_t len,
+                       uint8_t *out, size_t cap);
 
 /* Reassemble the CMAC -> host H:4 byte stream.  Feed one byte at a time;
  * returns 1 when a complete packet is in s->pkt/s->pkt_len, 0 when more

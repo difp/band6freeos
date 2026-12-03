@@ -28,8 +28,13 @@ static int send_cmd(ble_hci_t *b, uint16_t opcode,
 
     if (len > BLE_HCI_MAX_PARAMS)
         return -1;
+#ifdef BLE_HCI_TX_H4
+    n = cmi_pack_h4_cmd(opcode, params, len, b->tx_frame,
+                        sizeof(b->tx_frame));
+#else
     n = cmi_pack_cmd(opcode, 0, params, len, b->tx_frame,
                      sizeof(b->tx_frame));
+#endif
     if (n == 0)
         return -1;
     b->tx_frame_len = (uint16_t)n;

@@ -232,6 +232,21 @@ size_t cmi_pack_cmd(uint16_t opcode, uint16_t conn,
     return cmi_pack(CMI_CLASS_CMD, conn, opcode, params, len, out, cap);
 }
 
+size_t cmi_pack_h4_cmd(uint16_t opcode, const uint8_t *params, uint16_t len,
+                       uint8_t *out, size_t cap)
+{
+    size_t need = 4u + (size_t)len;
+
+    if (out == NULL || cap < need || len > 0xFFu)
+        return 0;
+    out[0] = CMI_H4_CMD;
+    put16(out + 1, opcode);
+    out[3] = (uint8_t)len;
+    for (size_t i = 0; i < len; i++)
+        out[4 + i] = params[i];
+    return need;
+}
+
 static uint8_t h4_hdr_len(uint8_t type)
 {
     switch (type) {

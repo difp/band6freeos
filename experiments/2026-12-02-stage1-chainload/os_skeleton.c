@@ -198,8 +198,49 @@ static void os_cmi_diag(uint32_t base)
     BREADCRUMB(base + 0x28, p);
     BREADCRUMB(base + 0x2C, os_cmac_value(p));
 }
+
+/* Second snapshot: the CMAC's internal message queue and its H:4 RX parser
+ * (factory image 0x995c, object 0x2000320c).  A node still queued after the
+ * host has polled means the parser built a message that the dispatcher never
+ * ran; an empty queue with the parser idle means the frame was handled. */
+static void os_cmi_diag2(uint32_t base, const ble_hci_t *ble)
+{
+    uint32_t q;
+
+    q = os_cmac_u32(0x20002CC0u);
+    BREADCRUMB(base + 0x00, q);
+    if (q >= 0x20000000u && q < 0x2000A000u) {
+        BREADCRUMB(base + 0x04, os_cmac_u32(q + 4));
+        BREADCRUMB(base + 0x08,
+            ((uint32_t)os_cmac_value(q + 8) << 16) |
+            os_cmac_value(q + 0xa));
+        BREADCRUMB(base + 0x0C,
+            ((uint32_t)os_cmac_value(q + 0xc) << 16) |
+            os_cmac_value(q + 0xe));
+    }
+
+    /* +0x18: {state, ?, channel, ?}; +0x10: {type byte, sync sub-state}. */
+    BREADCRUMB(base + 0x10, os_cmac_u32(0x2000320Cu + 0x18));
+    BREADCRUMB(base + 0x14, os_cmac_u32(0x2000320Cu + 0x10));
+    BREADCRUMB(base + 0x18, os_cmac_u32(0x2000320Cu + 0x0c));
+    BREADCRUMB(base + 0x1C, os_cmac_u32(0x2000320Cu + 0x08));
+    BREADCRUMB(base + 0x20, os_cmac_u32(0x2000320Cu + 0x04));
+
+    /* Last H:4 packet the host state machine assembled. */
+    BREADCRUMB(base + 0x24,
+        ((uint32_t)ble->rx.pkt_len << 24) |
+        ((uint32_t)ble->rx.type << 16) |
+        ((uint32_t)ble->rx.state << 8) |
+        (uint32_t)ble->rx.payload_len);
+    BREADCRUMB(base + 0x28,
+        (uint32_t)ble->rx.pkt[0] |
+        ((uint32_t)ble->rx.pkt[1] << 8) |
+        ((uint32_t)ble->rx.pkt[2] << 16) |
+        ((uint32_t)ble->rx.pkt[3] << 24));
+}
 #else
 #define os_cmi_diag(base) do { (void)(base); } while (0)
+#define os_cmi_diag2(base, ble) do { (void)(base); (void)(ble); } while (0)
 #endif
 
 static void cmac_write32(void *ctx, uint32_t addr, uint32_t val)
@@ -589,9 +630,11 @@ void os_main(const struct stage1_handoff *h)
                         (cmi_mbox_t *)os_addr(CMAC_S2C_ADDR)) != 0) {
                     rc_ble = -1;
                 } else {
+#ifndef OS_DIAG_H4
                     static const uint8_t warm_addr[6] = {
                         0xA3, 0xA5, 0xA3, 0x93, 0xF2, 0xFF
                     };
+#endif
                     cmi_set_kick(&os_ble.cmi, os_pdc_kick, &os_pdc);
                     ble_hci_set_acl_handler(&os_ble, os_acl_rx, &os_gatt);
                     os_ble.max_polls = 2000000u;
@@ -608,8 +651,26 @@ void os_main(const struct stage1_handoff *h)
                         BREADCRUMB(0x2A4, s2c->flags);
                     }
 #endif
+#ifdef OS_DIAG_H4
+                    /* H:4 bring-up.  The CMAC mailbox parser is the factory
+                     * HCI parser at image 0x995c: it takes the type byte as
+                     * the channel, reads opcode/plen, and length-checks the
+                     * opcode against its table.  Send Reset first so its
+                     * resync state (which hunts for 01 03 0c 00) is
+                     * satisfied, then let the normal state machine run. */
+                    rc_ble = ble_hci_start(&os_ble) == 0 ? 1 : -1;
+                    if (rc_ble == 1) {
+                        rc_ble = 0;
+                        for (unsigned i = 0;
+                             i < 2000000u && rc_ble == 0; i++) {
+                            (void)cmac_pdc_irq(&os_pdc);
+                            rc_ble = ble_hci_poll(&os_ble);
+                        }
+                    }
+#else
                     rc_ble = ble_hci_warm_ready(&os_ble, warm_addr) == 0
                                  ? 1 : -1;
+#endif
                 }
                 BREADCRUMB(0x30, 0x3048534F);   /* "OSH0" */
                 BREADCRUMB(0x34, rc_ble);
@@ -632,6 +693,7 @@ void os_main(const struct stage1_handoff *h)
                 /* Final state: whether the CMAC consumed command 2 and
                  * whether it still had a response to hand us. */
                 os_cmi_diag(0x2C0);
+                os_cmi_diag2(0x300, &os_ble);
 #ifndef OS_DIAG_CMI
                 /* The compact CMI snapshot above replaces these in a
                  * --diag-cmi build; the region is only 14 KiB. */

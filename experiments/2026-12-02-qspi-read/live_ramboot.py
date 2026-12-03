@@ -161,16 +161,24 @@ def tool(cmd: list[str]) -> None:
     subprocess.run([str(c) for c in cmd], check=True)
 
 
-def build_artifacts(diag_cmi: bool = False
+def build_artifacts(diag_cmi: bool = False, diag_h4: bool = False
                     ) -> tuple[bytes, bytes, bytes, bytes]:
     """Build the RAM-linked OS and the three shells; return raw bytes."""
     WORK.mkdir(parents=True, exist_ok=True)
     elf = WORK / "os_ram.elf"
     raw = WORK / "os_ram.bin"
-    extra = ["-DOS_DIAG_CMI"] if diag_cmi else []
+    opt = "-Os" if diag_h4 else "-O2"
+    extra = ["-DOS_DIAG_CMI"] if (diag_cmi or diag_h4) else []
+    if diag_h4:
+        extra += ["-DOS_DIAG_H4", "-DBLE_HCI_TX_H4"]
     tool([TOOL / "arm-zephyr-eabi-gcc", "-mcpu=cortex-m33", "-mthumb",
          "-nostdlib", "-ffreestanding", "-fno-builtin",
-         "-fno-stack-protector", "-O2", "-ffunction-sections",
+         # No IT blocks: Unicorn 2.1.4 mis-tracks ITSTATE after a 4-instruction
+         # IT block and rejects the following B.W as invalid, so the offline
+         # rehearsal cannot run a build that contains one.  Keeping the same
+         # flags here means the image that is rehearsed is the image flown.
+         "-fno-stack-protector", "-fno-if-conversion", "-fno-if-conversion2",
+         opt, "-ffunction-sections",
          "-fdata-sections", "-Wl,--gc-sections",
          "-I", OS, "-I", STAGE1, "-I", CMAC, "-I", NVMS, "-I", HERE,
          "-DOS_RAM_BOOT", "-DOS_RAM_LINK", "-DOS_CMAC_FROM_FLASH",
@@ -387,9 +395,13 @@ async def verify_repair(client, image, upload, readback_shell, args):
 
 
 async def run(args) -> int:
-    image, upload, readback_shell, ramboot = build_artifacts(args.diag_cmi)
+    image, upload, readback_shell, ramboot = build_artifacts(
+        args.diag_cmi or args.diag_h4, args.diag_h4)
     show_plan(image, upload, readback_shell, ramboot)
-    if args.diag_cmi:
+    if args.diag_h4:
+        print("diagnostics: H:4 command TX + CMAC parser/queue snapshots "
+              "(-Os)", flush=True)
+    elif args.diag_cmi:
         print("diagnostics: OS_DIAG_CMI enabled (CMAC CMI state "
               "snapshots in the retained page)", flush=True)
     fuse_report()
@@ -499,6 +511,10 @@ def main() -> int:
     ap.add_argument("--diag-cmi", action="store_true",
                     help="build with OS_DIAG_CMI: snapshot the CMAC's CMI "
                          "driver state into the retained page")
+    ap.add_argument("--diag-h4", action="store_true",
+                    help="build with OS_DIAG_H4: send plain H:4 commands "
+                         "(Reset first), snapshot the CMAC RX parser and "
+                         "message queue; implies --diag-cmi and -Os")
     ap.add_argument("--force-fuse", action="store_true",
                     help="ignore the launch fuse (only on a charged, "
                          "healthy band)")
