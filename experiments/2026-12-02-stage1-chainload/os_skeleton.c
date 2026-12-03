@@ -16,6 +16,7 @@
 #include "ble_hci.h"
 #include "ble_gatts.h"
 #include "cmac_boot.h"
+#include "cmac_pdc.h"
 #include "nvms_record.h"
 #include "qspi_stage1_boot.h"
 
@@ -32,6 +33,34 @@
 #define RESULT_WORDS 14u
 #define OS_SEED 0xDEADBEEFu
 
+#ifdef OS_RAM_BOOT
+/* 0x2007F000..0x20080000 is the DA1469x retained 4 KiB: it survives the
+ * SYSRESETREQ that a failed rehearsal performs, unlike the rest of SRAM
+ * (measured 2026-12-03: only this page kept its contents across a reset). */
+#define BREADCRUMB(off, val) \
+    (*(volatile uint32_t *)(uintptr_t)(0x2007F000u + (off)) = \
+        (uint32_t)(val))
+
+/* Snapshot magic, flags and the wr/rd pair of one mailbox. */
+static void snap_ring(uint32_t off, const cmi_mbox_t *m)
+{
+    BREADCRUMB(off, m->magic);
+    BREADCRUMB(off + 4, m->flags);
+    BREADCRUMB(off + 8, ((uint32_t)m->wr << 16) | m->rd);
+}
+#else
+#define BREADCRUMB(off, val) do { } while (0)
+#define snap_ring(off, m) do { (void)(off); (void)(m); } while (0)
+#endif
+
+/* Hardware settling delays; compiled out of the instruction-budget model. */
+#ifdef OS_MODEL
+#define OS_SPIN(n) do { } while (0)
+#else
+#define OS_SPIN(n) \
+    do { for (volatile uint32_t d_ = 0; d_ < (n); d_++) ; } while (0)
+#endif
+
 /* RAM rehearsal: the image is started by a small BLE shellcode, either from
  * the slot-A XIP alias or from the BLE-uploaded SRAM copy (OS_RAM_LINK),
  * without stage-1 and without touching Pp or flash.  The handoff is
@@ -44,7 +73,7 @@ static const struct stage1_handoff os_ram_handoff = {
     0x00022000u,                    /* OS container in slot A */
     0x00022400u,                    /* OS payload */
 #ifdef OS_RAM_LINK
-    0x20060000u,                    /* SRAM upload address, no flash copy */
+    0x20063800u,                    /* SRAM upload address, no flash copy */
 #else
     0x16022400u,                    /* XIP alias of the payload */
 #endif
@@ -200,6 +229,21 @@ static const cmac_hal_t cmac_hal = {
     cmac_cal_read, cmac_ring_info, cmac_flag_notify, cmac_seed, NULL
 };
 
+/* Doorbell between the host-side mailbox write and the CMAC core. */
+static cmac_pdc_t os_pdc;
+static const cmac_pdc_hal_t os_pdc_hal = {
+    NULL, cmac_write32, cmac_read32
+};
+
+static void os_pdc_kick(void *arg)
+{
+    (void)arg;
+    /* Stock 0x140bb0 raises the event and waits for the PDC accept bit;
+     * signal-only (0x140d7c) is the ISR retry path.  Without the wait a
+     * pending entry swallows the next command. */
+    (void)cmac_pdc_notify(&os_pdc);
+}
+
 /* Kept out of the stack: the reassembler alone is >512 bytes. */
 static ble_hci_t os_ble;
 
@@ -353,12 +397,16 @@ void os_main(const struct stage1_handoff *h)
     int rc = -100;
     int rc_cmac = -100;
     uint32_t magic = 0, vtor = 0, attempts = 0, cmac_size = 0, cmac_word = 0;
+    uint32_t cmi_code = 0, cmi_data = 0, cmi_shared = 0;
+    int cmac_warm = 0;
+    int pdc_rc = -100;
 
 #ifdef OS_RAM_BOOT
     /* Started from RAM by the BLE shellcode: use the compiled-in handoff. */
     h = &os_ram_handoff;
 #endif
 
+    BREADCRUMB(0x10, 0x304D534F);   /* "OSM0" */
     for (unsigned i = 0; i < RESULT_WORDS; i++) {
         RESULT[i] = 0;
     }
@@ -373,33 +421,128 @@ void os_main(const struct stage1_handoff *h)
             h->version == STAGE1_HANDOFF_VERSION) {
             /* BLE is mandatory: bring the controller up first, then declare
              * the image healthy so a dead radio cannot burn the counter. */
+            /* A real cold boot leaves DATA_BASE/SHARED_BASE at zero and the
+             * controller in reset.  A warm handoff from the stock application
+             * (the RAM rehearsal) leaves an initialised controller behind;
+             * resetting and reloading it does not work there, so attach to
+             * the running one and let HCI Reset re-initialise the link. */
+            cmi_code = cmac_read32(NULL, CMAC_REG_CMI_CODE_BASE);
+            cmi_data = cmac_read32(NULL, CMAC_REG_CMI_DATA_BASE);
+            cmi_shared = cmac_read32(NULL, CMAC_REG_CMI_SHARED_BASE);
+            cmac_warm = (cmi_code == 0x35400u) && cmi_data != 0 &&
+                        cmi_shared != 0;
+            BREADCRUMB(0x70, cmi_code);
+            BREADCRUMB(0x74, cmi_data);
+            BREADCRUMB(0x78, cmi_shared);
+            BREADCRUMB(0x6C, cmac_warm ? 0x5741524Du   /* "WARM" */
+                                       : 0x434F4C44u); /* "COLD" */
+
+            /* The mailbox is passive; the CMAC only looks at it after the
+             * PDC doorbell.  Bind the entry the stock loader configures. */
+            cmac_pdc_attach(&os_pdc, &os_pdc_hal);
+            pdc_rc = cmac_pdc_bind(&os_pdc, CMAC_PDC_UNSET);
+            BREADCRUMB(0x50, 0x50444300u | (pdc_rc == 0 ? 1u : 0u));
+            BREADCRUMB(0x54, os_pdc.entry);
+            BREADCRUMB(0x1C0, *(volatile uint32_t *)(uintptr_t)0x200037C8u);
+            snap_ring(0xC0, (const cmi_mbox_t *)os_addr(CMAC_C2S_ADDR));
+
             /* The CMAC owns the S2C block and writes its magic itself; the
-             * host owns C2S, so initialise it *before* releasing the CMAC.
-             * Otherwise the controller may start with an unowned input ring.
-             * ble_hci_attach() below then keeps it as-is. */
+             * host owns C2S.  A cold controller is reloaded and reset; a warm
+             * one cannot be restarted from the host (measured 2026-12-03:
+             * SYNCH_RESET, a pending PDC wake and an LDO_RADIO cycle all
+             * leave its .data/.bss untouched), so the rehearsal attaches to
+             * the stock instance instead. */
             cmi_ring_init((cmi_mbox_t *)os_addr(CMAC_C2S_ADDR));
-            rc_cmac = cmac_boot(&cmac_hal,
-                                (const uint8_t *)(uintptr_t)h->cmac_load,
-                                h->cmac_size);
+            int skip_cmac = 0;
+#ifdef OS_WARM_ATTACH
+            skip_cmac = cmac_warm;
+#endif
+            if (skip_cmac) {
+                rc_cmac = 0;
+                BREADCRUMB(0x1DC, 0x57415441);  /* "WATA" */
+            } else {
+#ifdef OS_CMAC_FROM_FLASH
+                /* Warm handoff on hardware: the stock app has already patched
+                 * its RAM copy (parameter block, publication tables), so reload
+                 * the pristine blob from the stock slot.  The offline model
+                 * keeps using the RAM fixture instead. */
+                rc_cmac = cmac_boot(&cmac_hal,
+                                    (const uint8_t *)(uintptr_t)(0x16000000u +
+                                                                 h->cmac_src),
+                                    h->cmac_size);
+#else
+                /* Cold boot or model: the blob is already at the load address
+                 * (stage-1 copied it, or the test mapped it); reloading from it
+                 * is an identity copy. */
+                rc_cmac = cmac_boot(&cmac_hal,
+                                    (const uint8_t *)(uintptr_t)h->cmac_load,
+                                    h->cmac_size);
+#endif
+            }
+            /* Probes planted by cmac_boot() in the mapped .data/.bss window
+             * (physical 0x2004b908 + logical offset).  Surviving sentinels
+             * mean the controller never executed its startup copy/clear. */
+            BREADCRUMB(0x1D0,
+                *(volatile uint32_t *)(uintptr_t)0x2004B908u);
+            BREADCRUMB(0x1D4,
+                *(volatile uint32_t *)(uintptr_t)0x2004E908u);
+            BREADCRUMB(0x1D8,
+                *(volatile uint32_t *)(uintptr_t)0x2004F588u);
+            /* cmi_ring_init() sets the RESYNC flag; the CMAC clears it
+             * (and snaps rd := wr) only after the PDC doorbell.  Without
+             * this first kick the first host frame stays deferred. */
+            if (pdc_rc == 0) {
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    (void)cmac_pdc_signal(&os_pdc);
+                    for (unsigned i = 0; i < 200000u; i++) {
+                        cmi_mbox_t *c2s =
+                            (cmi_mbox_t *)os_addr(CMAC_C2S_ADDR);
+                        if ((c2s->flags & CMI_FLAG_RESYNC) == 0)
+                            break;
+                    }
+                    if ((((cmi_mbox_t *)os_addr(CMAC_C2S_ADDR))->flags &
+                         CMI_FLAG_RESYNC) == 0)
+                        break;
+                }
+            }
+            BREADCRUMB(0x58, ((cmi_mbox_t *)os_addr(CMAC_C2S_ADDR))->flags);
+            BREADCRUMB(0x5C, os_pdc.signals);
+            /* Give a sleeping controller a moment to wake and refill its
+             * state before the first HCI command is judged.  200k cycles is
+             * ~6 ms at 32 MHz and keeps the offline rehearsal inside its
+             * instruction budget. */
+            OS_SPIN(200000u);
+            /* The stock ISR acks CMAC2SYS on every entry; a stale pending
+             * bit may otherwise hold the controller's TX path. */
+            (void)cmac_pdc_irq(&os_pdc);
+            BREADCRUMB(0x20, 0x3043534F);       /* "OSC0" */
+            BREADCRUMB(0x24, rc_cmac);
             if (rc_cmac == 0) {
-                /* BLE is mandatory: the OS only declares the image healthy
-                 * after the factory controller answers Reset, Read Local
-                 * Version and Read BD_ADDR.  The rings were initialised
-                 * before the CMAC was released; attach() keeps them. */
+                /* BLE is mandatory: the image is only healthy once the
+                 * controller advertises.  The factory image implements only
+                 * the LE command subset the stock host uses; the generic
+                 * Reset/Version/BD_ADDR handshake is answered with a
+                 * hardware-error event.  The controller was freshly loaded
+                 * above, so adopt a static address and advertise directly. */
                 int rc_ble = -1;
 
                 (void)ble_gatts_init(&os_gatt, os_gatt_services, 3);
                 if (ble_hci_attach(&os_ble,
                         (cmi_mbox_t *)os_addr(CMAC_C2S_ADDR),
-                        (cmi_mbox_t *)os_addr(CMAC_S2C_ADDR)) == 0) {
+                        (cmi_mbox_t *)os_addr(CMAC_S2C_ADDR)) != 0) {
+                    rc_ble = -1;
+                } else {
+                    static const uint8_t warm_addr[6] = {
+                        0xA3, 0xA5, 0xA3, 0x93, 0xF2, 0xFF
+                    };
+                    cmi_set_kick(&os_ble.cmi, os_pdc_kick, &os_pdc);
                     ble_hci_set_acl_handler(&os_ble, os_acl_rx, &os_gatt);
-                    if (ble_hci_start(&os_ble) == 0) {
-                        rc_ble = 0;
-                        for (unsigned i = 0; i < 100000u && rc_ble == 0; i++) {
-                            rc_ble = ble_hci_poll(&os_ble);
-                        }
-                    }
+                    os_ble.max_polls = 2000000u;
+                    rc_ble = ble_hci_warm_ready(&os_ble, warm_addr) == 0
+                                 ? 1 : -1;
                 }
+                BREADCRUMB(0x30, 0x3048534F);   /* "OSH0" */
+                BREADCRUMB(0x34, rc_ble);
                 /* Advertising is part of the health gate: a controller that
                  * answers the bring-up commands but cannot enable advertising
                  * must not burn the A/B counter. */
@@ -408,13 +551,27 @@ void os_main(const struct stage1_handoff *h)
                                           sizeof(os_adv_data),
                                           NULL, 0) == 0) {
                         rc_ble = 0;
-                        for (unsigned i = 0; i < 100000u && rc_ble == 0; i++) {
+                        for (unsigned i = 0; i < 1000000u && rc_ble == 0; i++) {
+                            (void)cmac_pdc_irq(&os_pdc);
                             rc_ble = ble_hci_poll(&os_ble);
                         }
                     } else {
                         rc_ble = -1;
                     }
                 }
+                BREADCRUMB(0x294,
+                    ((uint32_t)os_ble.rx.pkt_len << 24) |
+                    ((uint32_t)os_ble.rx.type << 16) |
+                    ((uint32_t)os_ble.rx.state << 8) |
+                    (uint32_t)os_ble.rx.payload_len);
+                BREADCRUMB(0x298,
+                    (uint32_t)os_ble.rx.pkt[0] |
+                    ((uint32_t)os_ble.rx.pkt[1] << 8) |
+                    ((uint32_t)os_ble.rx.pkt[2] << 16) |
+                    ((uint32_t)os_ble.rx.pkt[3] << 24));
+                BREADCRUMB(0x40, 0x3041534F);   /* "OSA0" */
+                BREADCRUMB(0x44, rc_ble);
+                BREADCRUMB(0x48, os_ble.state);
                 RESULT[12] = (uint32_t)os_ble.state;
                 RESULT[13] = os_ble.last_status;
                 if (rc_ble == 1 && ble_hci_active(&os_ble)) {
@@ -439,6 +596,8 @@ void os_main(const struct stage1_handoff *h)
     RESULT[8] = (uint32_t)rc_cmac;
     RESULT[9] = *(const uint32_t *)os_addr(CMAC_IMG_PARAM_ADDR);
     RESULT[10] = *(const uint32_t *)os_addr(CMAC_CTRL_ADDR + 0x10u);
+    BREADCRUMB(0x60, 0x304C534F);       /* "OSL0" */
+    BREADCRUMB(0x64, rc);
     /* Serve GATT while advertising; a link error leaves the loop and lets
      * the watchdog reset the band. */
     os_loop();

@@ -188,11 +188,17 @@ typedef struct {
     cmi_cb_t  tx_cb;
     void     *tx_arg;
 
+    cmi_cb_t  kick_cb;      /* doorbell after this side enqueues a frame */
+    void     *kick_arg;
+
     uint32_t  irq_count;
 } cmi_t;
 
 /* Attach to two blocks without touching their contents. */
 void cmi_attach(cmi_t *c, cmi_mbox_t *out, cmi_mbox_t *in);
+
+/* Install the doorbell called after a frame is written to `out`. */
+void cmi_set_kick(cmi_t *c, cmi_cb_t cb, void *arg);
 
 /* Initialise one block as its owner: magic, resync flag, empty ring. */
 void cmi_ring_init(cmi_mbox_t *m);

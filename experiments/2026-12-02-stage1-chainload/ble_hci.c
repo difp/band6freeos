@@ -10,6 +10,16 @@
 
 #define BLE_HCI_DEFAULT_POLL_LIMIT 100000u
 
+/* The factory controller drops back-to-back frames, so the real driver lets
+ * it drain between commands.  The offline rehearsal feeds pre-built events
+ * from a model and has an instruction budget instead of wall-clock time, so
+ * it compiles the gap out. */
+#ifdef OS_MODEL
+#define BLE_HCI_CMD_GAP 0u
+#else
+#define BLE_HCI_CMD_GAP 1000000u
+#endif
+
 static int send_cmd(ble_hci_t *b, uint16_t opcode,
                     const uint8_t *params, uint16_t len)
 {
@@ -23,6 +33,10 @@ static int send_cmd(ble_hci_t *b, uint16_t opcode,
     if (n == 0)
         return -1;
     b->tx_frame_len = (uint16_t)n;
+    /* Let the controller finish the previous command before the next frame
+     * lands in the ring; this CMAC consumes but drops back-to-back frames. */
+    for (volatile uint32_t d = 0; d < BLE_HCI_CMD_GAP; d++)
+        ;
     rc = cmi_write(&b->cmi, b->tx_frame, b->tx_frame_len, NULL, NULL);
     if (rc < 0)
         return -1;
@@ -319,6 +333,20 @@ int ble_hci_start(ble_hci_t *b)
     return 0;
 }
 
+/* Warm handoff: the controller is already initialised (a real CMAC reset is
+ * not possible from the host side) and the factory image does not implement
+ * the generic Reset/Read Version/Read BD_ADDR commands.  Adopt a static
+ * random address and go straight to the LE advertising sequence, which is
+ * exactly the command set the stock host uses. */
+int ble_hci_warm_ready(ble_hci_t *b, const uint8_t addr[6])
+{
+    if (b == NULL || addr == NULL || b->state != BLE_HCI_IDLE)
+        return -1;
+    memcpy(b->bd_addr, addr, 6);
+    b->state = BLE_HCI_READY;
+    return 0;
+}
+
 int ble_hci_probe_caps(ble_hci_t *b)
 {
     if (b == NULL || b->state != BLE_HCI_READY)
@@ -603,6 +631,11 @@ static int handle_event(ble_hci_t *b, const cmi_event_t *ev)
     if (ev->code == 0x05) {            /* Disconnect Complete */
         uint16_t handle;
 
+        /* A warm controller can flush the stock link's teardown after the
+         * new host attaches.  It is not our connection: only a disconnect
+         * while CONNECTED may change state. */
+        if (b->state != BLE_HCI_CONNECTED)
+            return 0;
         if (ev->plen < 4)
             return -1;
         handle = (uint16_t)((uint16_t)ev->params[1] |
@@ -615,6 +648,20 @@ static int handle_event(ble_hci_t *b, const cmi_event_t *ev)
         b->seq = BLE_HCI_SEQ_NONE;
         b->conn_handle = 0;
         b->state = BLE_HCI_READY;
+        return 0;
+    }
+
+    if (ev->code == 0x10) {          /* CMAC status-only acknowledgement */
+        if (ev->plen < 1)
+            return -1;
+        b->last_status = ev->params[0];
+        if (b->last_status != 0) {
+            b->state = BLE_HCI_ERROR;
+            return -1;
+        }
+        if (b->pending_opcode != 0 &&
+            completes_on_status(b->pending_opcode))
+            return seq_advance(b, b->pending_opcode);
         return 0;
     }
 

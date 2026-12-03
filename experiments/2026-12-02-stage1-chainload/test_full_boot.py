@@ -63,8 +63,8 @@ MARKER_FAIL = 0xDEADBEEF
 HANDOFF_MAGIC = 0x48314253
 
 # SRAM upload rehearsal: the OS image is linked at and started from here.
-RAM_IMAGE = 0x20060000
-RAM_IMAGE_SIZE = 0x00010000
+RAM_IMAGE = 0x20063800
+RAM_IMAGE_SIZE = 0x00003800
 BUF = 0x2005B84C                 # overflow span / fake gate home
 CH = 0x2005BAF4
 STOCK_DATA = 0x2007B000          # upload shell request buffer
@@ -150,13 +150,17 @@ def build_os(ram_boot: bool = False,
     tag = "-ramrun" if link_ram else ("-ram" if ram_boot else "")
     elf = WORK / f"os_skeleton{tag}.elf"
     raw = WORK / f"os_skeleton{tag}.bin"
-    extra = ["-DOS_RAM_BOOT"] if ram_boot or link_ram else []
+    extra = ["-DOS_MODEL"]
+    if ram_boot or link_ram:
+        extra.append("-DOS_RAM_BOOT")
     if link_ram:
         extra.append("-DOS_RAM_LINK")
     linker = "os_skeleton_ram.ld" if link_ram else "os_skeleton.ld"
+    size_flags = (["-ffunction-sections", "-fdata-sections",
+                   "-Wl,--gc-sections"] if link_ram else [])
     run([str(TOOL / "arm-zephyr-eabi-gcc"), "-mcpu=cortex-m33", "-mthumb",
          "-nostdlib", "-ffreestanding", "-fno-builtin",
-         "-fno-stack-protector", "-O2", "-I", str(STAGE1),
+         "-fno-stack-protector", "-O2", *size_flags, "-I", str(STAGE1),
          "-I", str(CMAC), "-I", str(HERE), "-Wl,--build-id=none",
          "-T", str(HERE / linker), "-o", str(elf),
          "-I", str(HERE.parent / "2026-12-03-nvms"), *extra,
@@ -166,6 +170,7 @@ def build_os(ram_boot: bool = False,
          str(CMAC / "cmac_cmi.c"),
          str(STAGE1 / "qspi_stage1.c"),
          str(STAGE1 / "qspi_stage1_boot.c"), str(CMAC / "cmac_boot.c"),
+         str(CMAC / "cmac_pdc.c"),
          str(HERE.parent / "2026-12-03-nvms" / "nvms_record.c")])
     run([str(TOOL / "arm-zephyr-eabi-objcopy"), "-O", "binary", str(elf),
          str(raw)])
@@ -253,6 +258,8 @@ def new_uc(stuck: bool) -> Uc:
     uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M33)
     for base, size in ((SRAM_BASE, SRAM_SIZE), (ALIAS_BASE, ALIAS_SIZE),
                        (QSPI_ALIAS, QSPI_SIZE), (PERIPH, 0x00100000),
+                       # CMAC2SYS / CMAC register block (0x40000010/0x40002000)
+                       (0x40000000, 0x00100000),
                        (0xE0000000, 0x00010000),
                        (TRAP & ~0xFFFFF, 0x100000)):
         uc.mem_map(base, size)
@@ -430,7 +437,13 @@ def boot_ram(os_payload: bytes, shell: bytes, cmac: bytes, os_sp: int,
     try:
         uc.emu_start(shell_addr | 1, TRAP, count=budget)
     except UcError as exc:
-        print("    fault:", exc, "pc=", hex(uc.reg_read(UC_ARM_REG_PC)))
+        pc = uc.reg_read(UC_ARM_REG_PC)
+        print("    fault:", exc, "pc=", hex(pc))
+        try:
+            print("    bytes@pc:",
+                  bytes(uc.mem_read(pc & ~1, 16)).hex(" "))
+        except UcError as mem_exc:
+            print("    bytes@pc: unreadable:", mem_exc)
         print("    result:", [hex(x) for x in
               struct.unpack("<14I", uc.mem_read(RESULT, 56))])
         check("RAM boot did not fault", False, str(exc))
@@ -566,10 +579,10 @@ def main() -> int:
     ram_fw = build_os(link_ram=True)
     ram_link_payload = ram_fw.read_bytes()[0x400:]
     ram_sp, ram_reset = struct.unpack_from("<II", ram_link_payload, 0)
-    check("RAM-linked OS is at 0x20060000",
+    check("RAM-linked OS is at 0x20063800",
           RAM_IMAGE <= (ram_reset & ~1) < RAM_IMAGE + RAM_IMAGE_SIZE,
           hex(ram_reset))
-    check("RAM-linked OS image fits 64 KiB",
+    check("RAM-linked OS image fits 14 KiB",
           len(ram_link_payload) < RAM_IMAGE_SIZE, str(len(ram_link_payload)))
     check("RAM-linked OS keeps the same stack top", ram_sp == 0x2007E000,
           hex(ram_sp))
@@ -586,15 +599,16 @@ def main() -> int:
                   if uploaded[i] != ram_link_payload[i]), "none"))
 
     ramboot_ram = build_ramboot(RAM_IMAGE)
-    check("RAM boot shell targets 0x20060000",
-          b"\x00\x00\x06\x20" in ramboot_ram, f"{len(ramboot_ram)} bytes")
+    check("RAM boot shell targets 0x20063800",
+          struct.pack("<I", RAM_IMAGE) in ramboot_ram,
+          f"{len(ramboot_ram)} bytes")
     uc_ramup = boot_ram(uploaded, ramboot_ram, cmac, ram_sp, RAM_IMAGE,
                         counter_a, counter_b, os_addr=RAM_IMAGE,
                         shell_addr=BUF)
     up = struct.unpack("<14I", uc_ramup.mem_read(RESULT, 56))
     check("uploaded OS used the compiled-in handoff",
           up[0] == HANDOFF_MAGIC, hex(up[0]))
-    check("uploaded OS saw VTOR 0x20060000", up[1] == RAM_IMAGE,
+    check("uploaded OS saw VTOR 0x20063800", up[1] == RAM_IMAGE,
           hex(up[1]))
     check("uploaded OS cmac_boot returned 0", up[8] == 0, str(up[8]))
     check("uploaded OS reports success", up[5] == 0, str(up[5]))

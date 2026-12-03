@@ -749,25 +749,44 @@ Updated: 2026-12-03.
       pairing/encryption нет, все атрибуты открыты подключившемуся.
       См. [README §GATT-сервер](experiments/2026-12-02-stage1-chainload/README.md).
 
-- [x] **RAM-rehearsal ОС без записи flash (2026-12-03, offline):**
-      ОС линкуется в SRAM по `0x20060000`
+- [x] **RAM-rehearsal ОС без записи flash (2026-12-03, live):**
+      ОС линкуется в SRAM по `0x20063800` в окне **14 КиБ
+      `0x20063800..0x20067000`**
       ([`os_skeleton_ram.ld`](experiments/2026-12-02-stage1-chainload/os_skeleton_ram.ld)),
       загружается через проверенный `0x0032`/subcmd-7 гейт новым
       `M6B`/`W`-шеллом
       ([`upload_shell.S`](experiments/2026-12-02-qspi-read/upload_shell.S),
-      312 Б, окно `0x20060000..0x20070000`, 8 Б за запрос — диспетчер
-      отдаёт гейту только первый 9-байтовый кадр), проверяется
-      обратным чтением `M6R` и запускается
+      312 Б, 8 Б за запрос — диспетчер отдаёт гейту только первый
+      9-байтовый кадр), проверяется обратным чтением `M6R` и
+      запускается
       [`ramboot.S`](experiments/2026-12-02-stage1-chainload/ramboot.S) с
-      `RAMBOOT_ADDR=0x20060000`. Flash, `Pp`, слоты A/B и счётчики не
+      `RAMBOOT_ADDR=0x20063800`. Flash, `Pp`, слоты A/B и счётчики не
       адресуются; при сбое — `SYSRESETREQ`, при зависании — watchdog.
       `test_full_boot.py` §2d: 17 проверок сквозной цепочки (upload →
       readback → boot → ADVERTISING, `Pp` и счётчики нетронуты);
       `test_shells.py` §8–10: 24 проверки `M6B`/`W`. Живой раннер —
       [`live_ramboot.py`](experiments/2026-12-02-qspi-read/live_ramboot.py),
-      стадии `plan/install/upload/verify/boot/restore`; запуск на браслете
-      требует отдельного решения владельца. `build.sh` — **806 PASS,
-      0 FAIL** без `payload.bin`.
+      стадии `plan/install/upload/verify/boot/restore`. `build.sh` —
+      **722 PASS, 0 FAIL** без `payload.bin`.
+- [x] **Живой RAM-rehearsal и граница CMAC (2026-12-03, live):**
+      с разрешения владельца выполнены upload (14 069 Б, 1759 блоков,
+      sha256 `b42c2cc8…`), `M6R`-readback (совпал) и `ramboot`. Маркеры
+      в retained-странице `0x2007F000` подтвердили `os_main`,
+      warm-детект (`CODE_BASE=0x35400`, `DATA_BASE=0x4B908`), PDC
+      entry 1 и `rc`. **CMAC с хоста не перезапускается:**
+      `BUSY_RESET`, снятие клока, `SYNCH_RESET` при поднятом PDC-входе
+      и цикл `LDO_RADIO` не запускают стартовый код — сентинелы
+      `0xDEADBEEF` в `.data/.bss` (`0x2004B908`, `0x2004E908`,
+      `0x2004F588`) выживают, `DATA_BASE` остаётся `0x35400`. Только
+      полный `SYSRESETREQ` переинициализирует контроллер. Warm-attach
+      (`OS_WARM_ATTACH`) обходит `cmac_boot()`: `LE Set Event Mask`
+      получает `04 10 01 00`, затем контроллер замолкает в
+      `WAIT_RANDOM_ADDR`; advertising нет, через ~27–39 с watchdog
+      возвращает сток. Flash, `Pp`, счётчики и слоты не менялись.
+      Следующий шаг — повторить стоковую последовательность
+      инициализации CMAC (`0xFC..`/`0x20..`) и разобрать события.
+      См. [CMAC README §5.1](experiments/2026-11-28-cmac/README.md) и
+      [§RAM-rehearsal](experiments/2026-12-02-stage1-chainload/README.md).
 
 ## Not validated yet
 
@@ -1070,20 +1089,23 @@ stage-1 `stage1-boot.fw` (52 752 Б, sha256 `22691960…`): 13 секторов,
 полный read-back, `Pp` и слот B не тронуты, контрольный G0 — 17/17 PASS.
 Это обратимая live-запись: `Pp` по-прежнему указывает на сток B, ребута
 не было. Отчёт: `experiments/2026-12-02-qspi-read/G2C-REPORT.md`.
-**Подготовлен самый безопасный живой шаг (2026-12-03, offline):**
-полная цепочка «BLE → SRAM → настоящая ОС» без записи flash. Образ
-линкуется по `0x20060000`, `upload_shell` принимает `M6B`/`W`-блоки по
-8 Б, `ram_shell` проверяет окно обратным чтением, `ramboot` ставит
-`VTOR`/`MSP` и запускает ОС. `Pp`, слоты, счётчики и QSPI не
-адресуются; сбой возвращает стоковую прошивку. Офлайн всё зелёное
-(`build.sh` — **806 PASS, 0 FAIL**), живой прогон
-`live_ramboot.py --stage all --no-auth --execute
---i-understand-ram-write` ждёт разрешения владельца.
+**RAM-rehearsal выполнен на браслете (2026-12-03, live):** полная
+цепочка «BLE → SRAM → настоящая ОС» прошла без записи flash. Образ
+линкуется по `0x20063800` (окно 14 КиБ `0x20063800..0x20067000`),
+`upload_shell` принимает `M6B`/`W`-блоки по 8 Б, `ram_shell` проверяет
+окно обратным чтением, `ramboot` ставит `VTOR`/`MSP` и запускает ОС.
+Последняя сборка — 14 069 Б (1759 блоков, sha256 `b42c2cc8…`),
+readback совпал, маркеры подтвердили warm-детект и PDC entry 1.
+**ОС пока не вещает:** CMAC нельзя перезапустить с хоста (см. выше);
+warm-attach доходит до `WAIT_RANDOM_ADDR`, затем watchdog возвращает
+сток через ~27–39 с. `Pp`, слоты, счётчики и QSPI не адресовались.
 
-Дальше — варианты после RAM-rehearsal: (1) живой прогон BLE bring-up и
-advertising на DA14695 dev kit; (2) дописать в слот A ОС (`+0x20000`) и
-секторы счётчика — это ещё ~3 МБ, и текущая 8-байтовая оболочка для
-этого не годится, нужен потоковый путь; (3) продолжать офлайн:
+Дальше — варианты после RAM-rehearsal: (1) повторить стоковую
+последовательность инициализации CMAC (`0xFC..`/`0x20..`) и разобрать
+её события, чтобы warm-attach дошёл до advertising; (2) живой прогон
+BLE bring-up на DA14695 dev kit; (3) дописать в слот A ОС (`+0x20000`)
+и секторы счётчика — это ещё ~3 МБ, текущая 8-байтовая оболочка для
+этого не годится, нужен потоковый путь; (4) продолжать офлайн:
 GATT-сервер уже подключён к `os_main()` (GAP, Device Information,
 vendor control/telemetry, notify/indicate, disconnect → re-advertise),
 поэтому следующий слой — pairing/encryption (SMP), регистрация сервисов

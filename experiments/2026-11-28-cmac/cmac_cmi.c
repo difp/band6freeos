@@ -75,7 +75,15 @@ void cmi_attach(cmi_t *c, cmi_mbox_t *out, cmi_mbox_t *in)
     c->tx_len = 0;
     c->tx_cb = NULL;
     c->tx_arg = NULL;
+    c->kick_cb = NULL;
+    c->kick_arg = NULL;
     c->irq_count = 0;
+}
+
+void cmi_set_kick(cmi_t *c, cmi_cb_t cb, void *arg)
+{
+    c->kick_cb = cb;
+    c->kick_arg = arg;
 }
 
 void cmi_ring_init(cmi_mbox_t *m)
@@ -104,7 +112,8 @@ int cmi_ready(const cmi_t *c)
 static void kick(cmi_t *c)
 {
     /* On hardware this triggers the PDC / CMAC2SYS interrupt. */
-    (void)c;
+    if (c->kick_cb != NULL)
+        c->kick_cb(c->kick_arg);
 }
 
 static int retry_deferred(cmi_t *c)

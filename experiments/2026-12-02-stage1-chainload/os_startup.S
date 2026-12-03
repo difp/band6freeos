@@ -30,6 +30,13 @@ os_vectors:
     .thumb_func
 os_reset:
     mov     r3, r0                  @ keep the handoff pointer
+#ifdef OS_RAM_BOOT
+    /* Retained-RAM breadcrumb: only 0x2007F000..0x20080000 survives the
+     * SYSRESETREQ that ends a failed rehearsal (measured 2026-12-03). */
+    ldr     r0, =0x2007F000
+    ldr     r1, =0x3052534F         @ "OSR0"
+    str     r1, [r0]
+#endif
     ldr     r0, =__bss_start
     ldr     r1, =__bss_end
     movs    r2, #0
@@ -46,6 +53,34 @@ os_reset:
     .type os_fault, %function
     .thumb_func
 os_fault:
+#ifdef OS_RAM_BOOT
+    /* Leave the fault frame in the retained page, which survives the reset. */
+    mrs     r0, msp
+    ldr     r2, =0x2007F100
+    ldr     r3, =0x21544C46         @ "FLT!"
+    str     r3, [r2]
+    str     r0, [r2, #0x20]         @ MSP at the fault
+    ldr     r3, [r0, #24]           @ stacked PC
+    str     r3, [r2, #4]
+    ldr     r3, [r0, #20]           @ stacked LR
+    str     r3, [r2, #8]
+    ldr     r3, [r0, #28]           @ stacked xPSR
+    str     r3, [r2, #12]
+    mrs     r3, ipsr
+    str     r3, [r2, #16]
+    ldr     r3, =0xE000ED28         @ CFSR
+    ldr     r3, [r3]
+    str     r3, [r2, #20]
+    ldr     r3, =0xE000ED2C         @ HFSR
+    ldr     r3, [r3]
+    str     r3, [r2, #24]
+    ldr     r3, =0xE000ED34         @ MMFAR
+    ldr     r3, [r3]
+    str     r3, [r2, #28]
+    ldr     r3, =0xE000ED38         @ BFAR
+    ldr     r3, [r3]
+    str     r3, [r2, #32]
+#endif
     ldr     r0, =0xE000ED0C         @ AIRCR
     ldr     r1, =0x05FA0004         @ VECTKEY | SYSRESETREQ
     str     r1, [r0]

@@ -235,19 +235,19 @@ def main():
         m.run(b"W" + blocks[i:i + 8])
         check(f"block {i // 8} sends no reply", not m.responses)
     check("SRAM written in order",
-          bytes(m.uc.mem_read(0x20060000, 64)) == blocks)
+          bytes(m.uc.mem_read(0x20063800, 64)) == blocks)
     check("cursor advanced", struct.unpack(
-        "<I", m.uc.mem_read(BUF + 0x288, 4))[0] == 0x20060040)
+        "<I", m.uc.mem_read(BUF + 0x288, 4))[0] == 0x20063840)
     check("stack balanced", m.sp_ok())
 
     print("\n9. upload shell: arm bounds and write guards")
-    for off in (0x10000, 0x10001, 7):
+    for off in (0x3800, 0x3801, 7):
         m = Mach(upload).run(b"M6B" + struct.pack("<I", off) + bytes(2))
         check(f"arm offset {off:#x} rejected", m.real_gate == 7)
     m = Mach(upload).run(b"W" + b"\x11" * 8)
     check("write before arm rejected", m.real_gate == 7)
     m = Mach(upload)
-    m.run(b"M6B" + struct.pack("<I", 0xFFF8) + bytes(2))
+    m.run(b"M6B" + struct.pack("<I", 0x37F8) + bytes(2))
     m.run(b"W" + b"\x22" * 8)
     check("write inside the window", not m.real_gate)
     m.run(b"W" + b"\x33" * 8)

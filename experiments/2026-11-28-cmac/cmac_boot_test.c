@@ -24,6 +24,7 @@ static int failures;
 
 typedef struct {
     uint32_t clk_radio;
+    int sync_asserted;
     uint32_t data_base;
     uint32_t shared_base;
     uint32_t ctrl_seed;
@@ -50,6 +51,8 @@ static void f_write32(void *ctx, uint32_t addr, uint32_t val)
 
     switch (addr) {
     case CMAC_REG_CLK_RADIO:
+        if (val & CMAC_CLK_SYNC_RESET)
+            f->sync_asserted = 1;
         f->clk_radio = val;
         break;
     case CMAC_REG_CMI_DATA_BASE:
@@ -225,6 +228,7 @@ static void test_boot(void)
     setup(&f, &hal, image, sram);
     CHECK(cmac_boot(&hal, image, sizeof(image)) == 0);
 
+    CHECK(f.sync_asserted);
     CHECK(f.clk_radio & 0x04);
     CHECK(f.clk_radio & 0x20);
     CHECK((f.clk_radio & 0x10) == 0);

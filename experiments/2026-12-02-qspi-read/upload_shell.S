@@ -5,13 +5,18 @@
  * a multi-frame request is useless.  Like bulk_shell.S this gate keeps a
  * cursor in SRAM and accepts one 9-byte request at a time:
  *
- *   'M' '6' 'B' + offset u32 + pad(2)   arm; cursor = 0x20060000 + offset
+ *   'M' '6' 'B' + offset u32 + pad(2)   arm; cursor = 0x20063800 + offset
  *   'W' + 8 data bytes                  store 8 bytes, advance the cursor
  *   'M' '6' 'S' + pad(6)                restore the real vtable
  *
  * The cursor and arm magic live at BUF+0x288/0x28c.  Writes are confined to
- * the 64 KiB rehearsal window 0x20060000..0x20070000, so a host bug cannot
- * corrupt the stock application, the CMAC image or the stack.  Nothing
+ * the 14 KiB rehearsal window 0x20063800..0x20067000: a live SRAM dump shows
+ * this range empty while the stock app runs, whereas 0x20060000..0x20063800
+ * holds BLE/heap structures (an earlier upload at 0x20060000 reset the band
+ * at 0x200635c8) and the stock firmware keeps writing a flag byte at
+ * 0x2006708c (an upload there reads back 0x01 instead of the image).
+ * Beyond 0x2006B800 the heap, and above 0x20077800 the stock stack, are
+ * live.  A host bug still cannot touch the CMAC image or the stack.  Nothing
  * touches QSPI flash or the product header.  B and W send no reply, exactly
  * like bulk_shell.S; the host verifies with ram_shell.S (M6R).
  *
@@ -27,9 +32,9 @@
     .section .text
     .global _start
 
-    .equ IMG_START, 0x20060000
+    .equ IMG_START, 0x20063800
     .ifndef IMG_SIZE
-    .equ IMG_SIZE,  0x00010000      /* 64 KiB rehearsal window */
+    .equ IMG_SIZE,  0x00003800      /* 14 KiB rehearsal window */
     .endif
     .equ IMG_END,   IMG_START + IMG_SIZE
 

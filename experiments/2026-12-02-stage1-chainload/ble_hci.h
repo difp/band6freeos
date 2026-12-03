@@ -197,6 +197,8 @@ int ble_hci_attach(ble_hci_t *b, cmi_mbox_t *out, cmi_mbox_t *in);
 
 /* Queue HCI Reset and enter BLE_HCI_WAIT_RESET. */
 int ble_hci_start(ble_hci_t *b);
+/* Warm handoff: adopt a static address and mark the controller ready. */
+int ble_hci_warm_ready(ble_hci_t *b, const uint8_t addr[6]);
 
 /* Read LE supported features and the LE ACL buffer size.  Callable in READY;
  * on success returns to READY and sets caps_valid.  A controller that
