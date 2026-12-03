@@ -22,7 +22,11 @@ is reused by both.
 > packet-format confirmation. The MIT OS skeleton now brings the controller
 > up, advertises, runs a GATT server (GAP, Device Information, vendor
 > control/telemetry with notify/CCCD) and restarts advertising after a
-> disconnect — all host-tested, not yet run on the band. RebbleOS
+> disconnect — all host-tested, not yet run on the band. The safest live
+> path is now built end to end offline: the OS links at `0x20060000`,
+> uploads over the proven `0x0032` gate in 8-byte `M6B`/`W` blocks, and is
+> started from SRAM with no flash, `Pp` or counter writes; a fault requests
+> a reset back into stock. Live run is awaiting owner approval. RebbleOS
 > port data collection: [docs/rebbleos-port.md](docs/rebbleos-port.md).
 
 ## Read this first

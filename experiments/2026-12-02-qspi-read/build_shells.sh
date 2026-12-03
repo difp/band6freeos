@@ -4,7 +4,7 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TOOL=${ARM_TOOLCHAIN:-/home/ordin/zephyr-sdk-0.17.0/arm-zephyr-eabi/bin}
 
-for name in audit_shell write_shell probe_shell bulk_shell qspi_probe_shell; do
+for name in audit_shell write_shell upload_shell probe_shell bulk_shell qspi_probe_shell; do
     "$TOOL/arm-zephyr-eabi-as" -mcpu=cortex-m33 -mthumb \
         -o "/tmp/$name.o" "$HERE/$name.S"
     "$TOOL/arm-zephyr-eabi-objcopy" -O binary -j .text \

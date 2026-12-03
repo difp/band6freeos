@@ -32,6 +32,34 @@
 #define RESULT_WORDS 14u
 #define OS_SEED 0xDEADBEEFu
 
+/* RAM rehearsal: the image is started by a small BLE shellcode, either from
+ * the slot-A XIP alias or from the BLE-uploaded SRAM copy (OS_RAM_LINK),
+ * without stage-1 and without touching Pp or flash.  The handoff is
+ * compiled in, and no counter is written (mark_healthy is skipped). */
+#ifdef OS_RAM_BOOT
+static const struct stage1_handoff os_ram_handoff = {
+    STAGE1_HANDOFF_MAGIC, STAGE1_HANDOFF_VERSION,
+    0x00400000u,                    /* stock slot B */
+    0x00002000u,                    /* custom slot A */
+    0x00022000u,                    /* OS container in slot A */
+    0x00022400u,                    /* OS payload */
+#ifdef OS_RAM_LINK
+    0x20060000u,                    /* SRAM upload address, no flash copy */
+#else
+    0x16022400u,                    /* XIP alias of the payload */
+#endif
+    0x00000000u,                    /* os_size: not used by the OS */
+    0x2007E000u,                    /* initial SP */
+    0x16022501u,                    /* reset, Thumb */
+    0x00552A0Cu,                    /* stock CMAC blob (informational) */
+    STAGE1_CMAC_SIZE,
+    0x20035400u,                    /* CMAC image already loaded by stock */
+    0u,                             /* attempts */
+    0x002FF000u, 0x002FE000u,
+    { 0u, 0u }
+};
+#endif
+
 /* NVMS partition "ble_platform" = id 2, table entry 14: start sector
  * 0x1fff, one 4 KB sector.  Stock 0xdf4d0 opens it through 0xe864c, which
  * calls ad_nvms_open(2).  The record offsets come from the stock map at
@@ -40,6 +68,7 @@
 #define OS_NVMS_BASE NVMS_BLE_PLATFORM_BASE
 #define OS_NVMS_SIZE NVMS_BLE_PLATFORM_SIZE
 
+#ifndef OS_RAM_BOOT
 static int os_read(void *ctx, uint32_t address, void *buf, size_t len)
 {
     (void)ctx;
@@ -74,6 +103,7 @@ static int os_erase(void *ctx, uint32_t address)
 static const struct stage1_ops os_ops = {
     os_read, os_program, os_erase, NULL
 };
+#endif
 
 /* The DA1469x maps SRAM at 0x00800000 for code and at 0x20000000 for data.
  * The CMAC CMI registers point into the 0x2000_0000 view while the loader
@@ -324,6 +354,11 @@ void os_main(const struct stage1_handoff *h)
     int rc_cmac = -100;
     uint32_t magic = 0, vtor = 0, attempts = 0, cmac_size = 0, cmac_word = 0;
 
+#ifdef OS_RAM_BOOT
+    /* Started from RAM by the BLE shellcode: use the compiled-in handoff. */
+    h = &os_ram_handoff;
+#endif
+
     for (unsigned i = 0; i < RESULT_WORDS; i++) {
         RESULT[i] = 0;
     }
@@ -383,7 +418,12 @@ void os_main(const struct stage1_handoff *h)
                 RESULT[12] = (uint32_t)os_ble.state;
                 RESULT[13] = os_ble.last_status;
                 if (rc_ble == 1 && ble_hci_active(&os_ble)) {
+#ifdef OS_RAM_BOOT
+                    /* Rehearsal only: never write a counter or Pp here. */
+                    rc = STAGE1_OK;
+#else
                     rc = stage1_os_mark_healthy(h, &os_ops);
+#endif
                 }
             }
         }

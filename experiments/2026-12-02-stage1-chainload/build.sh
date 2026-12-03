@@ -75,6 +75,10 @@ echo "== Unicorn: full boot path =="
 python3 "$HERE/test_full_boot.py" "$ARM_BIN" "$CC"
 
 echo
+echo "== RAM rehearsal: build OS image and BLE upload shells =="
+python3 "$ROOT/experiments/2026-12-02-qspi-read/live_ramboot.py" --stage plan
+
+echo
 echo "== firmware image =="
 cd "$ROOT"
 MODE=stage1-boot WRAP=1 ./scripts/build-firmware.sh

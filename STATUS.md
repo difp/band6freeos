@@ -749,6 +749,26 @@ Updated: 2026-12-03.
       pairing/encryption нет, все атрибуты открыты подключившемуся.
       См. [README §GATT-сервер](experiments/2026-12-02-stage1-chainload/README.md).
 
+- [x] **RAM-rehearsal ОС без записи flash (2026-12-03, offline):**
+      ОС линкуется в SRAM по `0x20060000`
+      ([`os_skeleton_ram.ld`](experiments/2026-12-02-stage1-chainload/os_skeleton_ram.ld)),
+      загружается через проверенный `0x0032`/subcmd-7 гейт новым
+      `M6B`/`W`-шеллом
+      ([`upload_shell.S`](experiments/2026-12-02-qspi-read/upload_shell.S),
+      312 Б, окно `0x20060000..0x20070000`, 8 Б за запрос — диспетчер
+      отдаёт гейту только первый 9-байтовый кадр), проверяется
+      обратным чтением `M6R` и запускается
+      [`ramboot.S`](experiments/2026-12-02-stage1-chainload/ramboot.S) с
+      `RAMBOOT_ADDR=0x20060000`. Flash, `Pp`, слоты A/B и счётчики не
+      адресуются; при сбое — `SYSRESETREQ`, при зависании — watchdog.
+      `test_full_boot.py` §2d: 17 проверок сквозной цепочки (upload →
+      readback → boot → ADVERTISING, `Pp` и счётчики нетронуты);
+      `test_shells.py` §8–10: 24 проверки `M6B`/`W`. Живой раннер —
+      [`live_ramboot.py`](experiments/2026-12-02-qspi-read/live_ramboot.py),
+      стадии `plan/install/upload/verify/boot/restore`; запуск на браслете
+      требует отдельного решения владельца. `build.sh` — **806 PASS,
+      0 FAIL** без `payload.bin`.
+
 ## Not validated yet
 
 - [x] An unsigned/modified image rejected by `D5` (2026-11-28: `status=0x43`).
@@ -1050,14 +1070,24 @@ stage-1 `stage1-boot.fw` (52 752 Б, sha256 `22691960…`): 13 секторов,
 полный read-back, `Pp` и слот B не тронуты, контрольный G0 — 17/17 PASS.
 Это обратимая live-запись: `Pp` по-прежнему указывает на сток B, ребута
 не было. Отчёт: `experiments/2026-12-02-qspi-read/G2C-REPORT.md`.
-Следующий шаг требует нового решения владельца. Безопасные варианты:
-(1) живой прогон BLE bring-up и advertising на DA14695 dev kit;
-(2) дописать в слот A ОС (`+0x20000`) и секторы счётчика — это ещё
-~3 МБ, и текущая 8-байтовая оболочка для этого не годится, нужен
-потоковый путь; (3) продолжать офлайн: GATT-сервер уже подключён к
-`os_main()` (GAP, Device Information, vendor control/telemetry,
-notify/indicate, disconnect → re-advertise), поэтому следующий слой —
-pairing/encryption (SMP), регистрация сервисов Huami-2021 и/или NimBLE.
+**Подготовлен самый безопасный живой шаг (2026-12-03, offline):**
+полная цепочка «BLE → SRAM → настоящая ОС» без записи flash. Образ
+линкуется по `0x20060000`, `upload_shell` принимает `M6B`/`W`-блоки по
+8 Б, `ram_shell` проверяет окно обратным чтением, `ramboot` ставит
+`VTOR`/`MSP` и запускает ОС. `Pp`, слоты, счётчики и QSPI не
+адресуются; сбой возвращает стоковую прошивку. Офлайн всё зелёное
+(`build.sh` — **806 PASS, 0 FAIL**), живой прогон
+`live_ramboot.py --stage all --no-auth --execute
+--i-understand-ram-write` ждёт разрешения владельца.
+
+Дальше — варианты после RAM-rehearsal: (1) живой прогон BLE bring-up и
+advertising на DA14695 dev kit; (2) дописать в слот A ОС (`+0x20000`) и
+секторы счётчика — это ещё ~3 МБ, и текущая 8-байтовая оболочка для
+этого не годится, нужен потоковый путь; (3) продолжать офлайн:
+GATT-сервер уже подключён к `os_main()` (GAP, Device Information,
+vendor control/telemetry, notify/indicate, disconnect → re-advertise),
+поэтому следующий слой — pairing/encryption (SMP), регистрация сервисов
+Huami-2021 и/или NimBLE.
 G3 (`Pp.update = A`) и G4 (`Pp.active = A`) по-прежнему запрещены:
 по проектной трактовке booter входит в upgrade-слот при
 `active != update`, поэтому G3 — это потенциально первый запуск

@@ -33,12 +33,13 @@ import subprocess
 import sys
 import zlib
 
-from unicorn import (UC_ARCH_ARM, UC_HOOK_MEM_READ, UC_MODE_THUMB, Uc,
-                     UcError)
-from unicorn.arm_const import (UC_ARM_REG_MSP, UC_ARM_REG_PC,
-                               UC_ARM_REG_PRIMASK, UC_ARM_REG_R0,
-                               UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
-                               UC_CPU_ARM_CORTEX_M33)
+from unicorn import (UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ,
+                     UC_MODE_THUMB, Uc, UcError)
+from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_MSP,
+                               UC_ARM_REG_PC, UC_ARM_REG_PRIMASK,
+                               UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                               UC_ARM_REG_R3, UC_ARM_REG_R6, UC_ARM_REG_R7,
+                               UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M33)
 
 HERE = pathlib.Path(__file__).parent
 ROOT = HERE.parents[1]
@@ -60,6 +61,17 @@ RESULT = 0x2007F200
 MARKER_OK = 0x600DC0DE
 MARKER_FAIL = 0xDEADBEEF
 HANDOFF_MAGIC = 0x48314253
+
+# SRAM upload rehearsal: the OS image is linked at and started from here.
+RAM_IMAGE = 0x20060000
+RAM_IMAGE_SIZE = 0x00010000
+BUF = 0x2005B84C                 # overflow span / fake gate home
+CH = 0x2005BAF4
+STOCK_DATA = 0x2007B000          # upload shell request buffer
+STOCK_STACK = 0x2007D000
+MEMCPY_STUB = 0x1496D2
+BUILDER_STUB = 0x516E0
+GATE_STUB = 0x132A4
 
 CMAC_CODE_BASE = 0x20035400
 CMAC_IMG_PARAM = 0x2004A5BC
@@ -133,15 +145,21 @@ def counter_record(sequence: int, count: int) -> bytes:
     return body + struct.pack("<H", crc16(body))
 
 
-def build_os() -> pathlib.Path:
-    elf = WORK / "os_skeleton.elf"
-    raw = WORK / "os_skeleton.bin"
+def build_os(ram_boot: bool = False,
+             link_ram: bool = False) -> pathlib.Path:
+    tag = "-ramrun" if link_ram else ("-ram" if ram_boot else "")
+    elf = WORK / f"os_skeleton{tag}.elf"
+    raw = WORK / f"os_skeleton{tag}.bin"
+    extra = ["-DOS_RAM_BOOT"] if ram_boot or link_ram else []
+    if link_ram:
+        extra.append("-DOS_RAM_LINK")
+    linker = "os_skeleton_ram.ld" if link_ram else "os_skeleton.ld"
     run([str(TOOL / "arm-zephyr-eabi-gcc"), "-mcpu=cortex-m33", "-mthumb",
          "-nostdlib", "-ffreestanding", "-fno-builtin",
          "-fno-stack-protector", "-O2", "-I", str(STAGE1),
          "-I", str(CMAC), "-I", str(HERE), "-Wl,--build-id=none",
-         "-T", str(HERE / "os_skeleton.ld"), "-o", str(elf),
-         "-I", str(HERE.parent / "2026-12-03-nvms"),
+         "-T", str(HERE / linker), "-o", str(elf),
+         "-I", str(HERE.parent / "2026-12-03-nvms"), *extra,
          str(HERE / "os_startup.S"), str(HERE / "os_skeleton.c"),
          str(HERE / "os_libc.c"), str(HERE / "ble_hci.c"),
          str(HERE / "ble_gatts.c"),
@@ -155,10 +173,15 @@ def build_os() -> pathlib.Path:
     sp, reset = struct.unpack_from("<II", payload, 0)
     if sp != 0x2007E000 or reset & 1 == 0:
         raise SystemExit(f"bad OS vectors: sp={sp:#x} reset={reset:#x}")
+    if link_ram:
+        if not RAM_IMAGE <= (reset & ~1) < RAM_IMAGE + RAM_IMAGE_SIZE:
+            raise SystemExit(f"RAM OS reset outside image: {reset:#x}")
+        if len(payload) > RAM_IMAGE_SIZE:
+            raise SystemExit(f"RAM OS image too large: {len(payload)}")
     header = b"Qq" + struct.pack("<II", len(payload),
                                   zlib.crc32(payload) & 0xFFFFFFFF)
     header += b"\x00" * (0x400 - len(header))
-    fw = WORK / "os_skeleton.fw"
+    fw = WORK / f"os_skeleton{tag}.fw"
     fw.write_bytes(header + payload)
     print(f"OS image: {len(payload)} bytes, sp={sp:#x} reset={reset:#x}")
     return fw
@@ -224,11 +247,8 @@ def preload_cmi(uc) -> None:
     uc.mem_write(CMAC_S2C, s2c)
 
 
-def boot_once(os_payload: bytes, jump_bytes: bytes, handoff: bytes,
-              cmac: bytes, os_vtor: int, os_sp: int, os_reset: int,
-              counter_a: int, counter_b: int, stuck: bool,
-              records=None, raw_partition=None) -> Uc:
-    """Run trampoline + OS once; `stuck` makes the CMI handshake time out."""
+def new_uc(stuck: bool) -> Uc:
+    """Map the DA1469x memory windows and model the CMAC startup handshake."""
     uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M33)
     for base, size in ((SRAM_BASE, SRAM_SIZE), (ALIAS_BASE, ALIAS_SIZE),
@@ -253,20 +273,36 @@ def boot_once(os_payload: bytes, jump_bytes: bytes, handoff: bytes,
                               struct.pack("<I", 0x20050800))
 
     uc.hook_add(UC_HOOK_MEM_READ, on_read)
+    return uc
 
-    uc.mem_write(os_vtor, os_payload)
-    uc.mem_write(CMAC_CODE_BASE, cmac)
-    uc.mem_write(CODE, jump_bytes)
-    uc.mem_write(HANDOFF_ADDR, handoff)
+
+def flash_fixture(uc: Uc, counter_a: int, counter_b: int,
+                  records=None, raw_partition=None) -> None:
+    """Populate the NVMS partition, the counters and a Pp sentinel."""
+    # The OS/RAM rehearsal must never write the product header at 0x0.
+    uc.mem_write(QSPI_ALIAS, b"\xA5" * 0x2000)
     if raw_partition is None:
         if records is None:
             records = CAL_RECORDS
         raw_partition = nvms_image(records)
     uc.mem_write(QSPI_ALIAS + NVMS_BASE, raw_partition)
-
     uc.mem_write(QSPI_ALIAS + counter_a, b"\xFF" * 0x1000)
     uc.mem_write(QSPI_ALIAS + counter_b, b"\xFF" * 0x1000)
     uc.mem_write(QSPI_ALIAS + counter_a, counter_record(1, 1))
+
+
+def boot_once(os_payload: bytes, jump_bytes: bytes, handoff: bytes,
+              cmac: bytes, os_vtor: int, os_sp: int, os_reset: int,
+              counter_a: int, counter_b: int, stuck: bool,
+              records=None, raw_partition=None) -> Uc:
+    """Run trampoline + OS once; `stuck` makes the CMI handshake time out."""
+    uc = new_uc(stuck)
+
+    uc.mem_write(os_vtor, os_payload)
+    uc.mem_write(CMAC_CODE_BASE, cmac)
+    uc.mem_write(CODE, jump_bytes)
+    uc.mem_write(HANDOFF_ADDR, handoff)
+    flash_fixture(uc, counter_a, counter_b, records, raw_partition)
 
     uc.reg_write(UC_ARM_REG_MSP, 0x2007D000)
     uc.reg_write(UC_ARM_REG_R0, HANDOFF_ADDR)
@@ -284,6 +320,120 @@ def boot_once(os_payload: bytes, jump_bytes: bytes, handoff: bytes,
         print("    result:", [hex(x) for x in
               struct.unpack("<14I", uc.mem_read(RESULT, 56))])
         check("emulation did not fault", False, str(exc))
+    return uc
+
+
+def build_ramboot(addr: int | None = None) -> bytes:
+    """Assemble the BLE-to-OS RAM boots shellcode."""
+    tag = "" if addr is None else f"-{addr:08x}"
+    obj = WORK / f"ramboot{tag}.o"
+    raw = WORK / f"ramboot{tag}.bin"
+    extra = [] if addr is None else ["--defsym", f"RAMBOOT_ADDR={addr:#x}"]
+    run([str(TOOL / "arm-zephyr-eabi-as"), "-mcpu=cortex-m33", "-mthumb",
+         *extra, "-o", str(obj), str(HERE / "ramboot.S")])
+    run([str(TOOL / "arm-zephyr-eabi-objcopy"), "-O", "binary", "-j",
+         ".text", str(obj), str(raw)])
+    return raw.read_bytes()
+
+
+def build_upload_shell() -> bytes:
+    """Assemble the SRAM upload gate (M6W)."""
+    src = HERE.parent / "2026-12-02-qspi-read" / "upload_shell.S"
+    obj = WORK / "upload_shell.o"
+    raw = WORK / "upload_shell.bin"
+    run([str(TOOL / "arm-zephyr-eabi-as"), "-mcpu=cortex-m33", "-mthumb",
+         "-o", str(obj), str(src)])
+    run([str(TOOL / "arm-zephyr-eabi-objcopy"), "-O", "binary", "-j",
+         ".text", str(obj), str(raw)])
+    return raw.read_bytes()
+
+
+def upload_image(shell: bytes, image: bytes, block: int = 8) -> bytes:
+    """Deliver `image` through the real M6B/M6W gate into modelled SRAM.
+
+    The 2021 dispatcher hands the gate only the first 9-byte frame, so the
+    transport is one request per BLE message: arm once with M6B, then one
+    `W` + 8 bytes per message.  The shell runs for every request exactly as
+    it will on the band; stock helpers are replaced by hooks.  Returns the
+    bytes read back from the upload window.
+    """
+    uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+    uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M33)
+    uc.mem_map(SRAM_BASE, SRAM_SIZE)
+    # The stock helpers are addressed in the internal-flash window; the code
+    # hook intercepts them before execution, but the page must be mapped.
+    uc.mem_map(0, 0x00200000)
+    uc.mem_map(TRAP & ~0xFFFFF, 0x100000)
+    uc.mem_write(TRAP, b"\xfe\xe7")
+    uc.mem_write(BUF, shell)
+    gate_hits = []
+
+    def ret(uc_, value=None):
+        if value is not None:
+            uc_.reg_write(UC_ARM_REG_R0, value & 0xFFFFFFFF)
+        uc_.reg_write(UC_ARM_REG_PC, uc_.reg_read(UC_ARM_REG_LR))
+
+    def code(uc_, address, size, user):
+        a = address & ~1
+        if a == TRAP:
+            uc_.emu_stop()
+        elif a == GATE_STUB:
+            gate_hits.append(a)
+            uc_.emu_stop()
+
+    uc.hook_add(UC_HOOK_CODE, code)
+    frame = STOCK_STACK + 40
+
+    def request(payload: bytes) -> None:
+        uc.mem_write(STOCK_DATA, payload)
+        uc.mem_write(frame + 0, bytes([3]))
+        uc.mem_write(frame + 4, bytes([1]))
+        uc.mem_write(frame + 24, struct.pack("<I", STOCK_DATA))
+        uc.mem_write(frame + 28, struct.pack("<I", len(payload)))
+        uc.reg_write(UC_ARM_REG_SP, STOCK_STACK)
+        uc.reg_write(UC_ARM_REG_LR, TRAP | 1)
+        uc.reg_write(UC_ARM_REG_R0, 0)
+        uc.reg_write(UC_ARM_REG_R6, CH)
+        uc.reg_write(UC_ARM_REG_R7, 0x1234)
+        uc.emu_start(BUF | 1, TRAP, count=1_000_000)
+
+    request(b"M6B" + struct.pack("<I", 0) + bytes(2))
+    for off in range(0, len(image), block):
+        data = image[off:off + block]
+        if len(data) < block:
+            data += b"\xFF" * (block - len(data))
+        request(b"W" + data)
+    if gate_hits:
+        raise SystemExit("upload shell fell through to the real gate")
+    return bytes(uc.mem_read(RAM_IMAGE, len(image)))
+
+
+def boot_ram(os_payload: bytes, shell: bytes, cmac: bytes, os_sp: int,
+             os_vtor: int, counter_a: int, counter_b: int,
+             stuck: bool = False, records=None, raw_partition=None,
+             os_addr: int | None = None,
+             shell_addr: int = 0x20060000) -> Uc:
+    """Run the RAM shellcode from SRAM and let it start the OS image."""
+    uc = new_uc(stuck)
+    if os_addr is None:
+        os_addr = os_vtor
+
+    uc.mem_write(os_addr, os_payload)
+    uc.mem_write(CMAC_CODE_BASE, cmac)
+    uc.mem_write(shell_addr, shell)
+    flash_fixture(uc, counter_a, counter_b, records, raw_partition)
+    uc.reg_write(UC_ARM_REG_MSP, 0x2007D000)
+    uc.reg_write(UC_ARM_REG_R0, 0xDEAD0000)   # must be ignored
+    preload_cmi(uc)
+
+    budget = 40_000_000 if stuck else 4_000_000
+    try:
+        uc.emu_start(shell_addr | 1, TRAP, count=budget)
+    except UcError as exc:
+        print("    fault:", exc, "pc=", hex(uc.reg_read(UC_ARM_REG_PC)))
+        print("    result:", [hex(x) for x in
+              struct.unpack("<14I", uc.mem_read(RESULT, 56))])
+        check("RAM boot did not fault", False, str(exc))
     return uc
 
 
@@ -353,6 +503,115 @@ def main() -> int:
     check("PC is inside the OS",
           os_vtor <= uc.reg_read(UC_ARM_REG_PC) < os_vtor + len(os_payload_bytes),
           hex(uc.reg_read(UC_ARM_REG_PC)))
+
+    print("\n2b. RAM boot: shellcode -> OS image at 0x16022400 (no flash)")
+    os_ram_fw = build_os(ram_boot=True)
+    os_ram_payload = os_ram_fw.read_bytes()[0x400:]
+    ram_shell = build_ramboot()
+    check("RAM shellcode assembled", 0 < len(ram_shell) <= 0x280,
+          f"{len(ram_shell)} bytes")
+    check("RAM OS vector table", struct.unpack_from(
+        "<I", os_ram_payload, 0)[0] == os_sp)
+    uc_ram = boot_ram(os_ram_payload, ram_shell, cmac, os_sp, os_vtor,
+                      counter_a, counter_b)
+    ram = struct.unpack("<14I", uc_ram.mem_read(RESULT, 56))
+    check("RAM OS used the compiled-in handoff",
+          ram[0] == HANDOFF_MAGIC, hex(ram[0]))
+    check("RAM OS saw VTOR 0x16022400", ram[1] == os_vtor, hex(ram[1]))
+    check("RAM OS attempts is zero", ram[2] == 0, str(ram[2]))
+    check("RAM OS CMAC size", ram[3] == cmac_size, hex(ram[3]))
+    check("RAM OS CMAC first word", ram[4] == 0x200046E0, hex(ram[4]))
+    check("RAM cmac_boot returned 0", ram[8] == 0, str(ram[8]))
+    check("RAM boot reports success", ram[5] == 0, str(ram[5]))
+    check("RAM boot marker", ram[6] == MARKER_OK, hex(ram[6]))
+    check("RAM BLE reached ADVERTISING", ram[12] == 11, str(ram[12]))
+    check("RAM BLE status zero", ram[13] == 0, str(ram[13]))
+    check("RAM boot ignored the caller's r0",
+          ram[7] != 0 and ram[7] != 0xDEAD0000, hex(ram[7]))
+    check("RAM shell switched VTOR",
+          struct.unpack("<I", uc_ram.mem_read(0xE000ED08, 4))[0] == os_vtor)
+    check("RAM shell switched MSP",
+          os_sp - 0x1000 < uc_ram.reg_read(UC_ARM_REG_MSP) <= os_sp,
+          hex(uc_ram.reg_read(UC_ARM_REG_MSP)))
+    check("RAM boot kept interrupts masked",
+          uc_ram.reg_read(UC_ARM_REG_PRIMASK) == 1)
+    ram_a = bytes(uc_ram.mem_read(QSPI_ALIAS + counter_a, 16))
+    check("RAM boot left counter A untouched",
+          struct.unpack_from("<II", ram_a, 4) == (1, 1), ram_a[:12].hex())
+    check("RAM boot left counter A CRC valid",
+          struct.unpack_from("<H", ram_a, 12)[0] == crc16(ram_a[:12]))
+    check("RAM boot left counter B erased",
+          bytes(uc_ram.mem_read(QSPI_ALIAS + counter_b, 16)) ==
+          b"\xFF" * 16)
+    check("RAM boot never wrote Pp",
+          bytes(uc_ram.mem_read(QSPI_ALIAS, 0x2000)) ==
+          b"\xA5" * 0x2000)
+
+    print("\n2c. RAM boot with a dead CMAC: no advertising, no flash writes")
+    uc_dead = boot_ram(os_ram_payload, ram_shell, cmac, os_sp, os_vtor,
+                       counter_a, counter_b, stuck=True)
+    dead = struct.unpack("<14I", uc_dead.mem_read(RESULT, 56))
+    check("dead-CMAC boot does not claim success",
+          dead[6] == MARKER_FAIL, hex(dead[6]))
+    check("dead-CMAC boot did not advertise", dead[12] == 0, str(dead[12]))
+    dead_a = bytes(uc_dead.mem_read(QSPI_ALIAS + counter_a, 16))
+    check("dead-CMAC boot left counter A untouched",
+          struct.unpack_from("<II", dead_a, 4) == (1, 1),
+          dead_a[:12].hex())
+    check("dead-CMAC boot left counter B erased",
+          bytes(uc_dead.mem_read(QSPI_ALIAS + counter_b, 16)) ==
+          b"\xFF" * 16)
+
+    print("\n2d. BLE upload -> SRAM OS -> RAM boot (no flash writes)")
+    ram_fw = build_os(link_ram=True)
+    ram_link_payload = ram_fw.read_bytes()[0x400:]
+    ram_sp, ram_reset = struct.unpack_from("<II", ram_link_payload, 0)
+    check("RAM-linked OS is at 0x20060000",
+          RAM_IMAGE <= (ram_reset & ~1) < RAM_IMAGE + RAM_IMAGE_SIZE,
+          hex(ram_reset))
+    check("RAM-linked OS image fits 64 KiB",
+          len(ram_link_payload) < RAM_IMAGE_SIZE, str(len(ram_link_payload)))
+    check("RAM-linked OS keeps the same stack top", ram_sp == 0x2007E000,
+          hex(ram_sp))
+
+    upload_shell = build_upload_shell()
+    check("upload shell fits below the fake vtable",
+          0 < len(upload_shell) <= 0x200, f"{len(upload_shell)} bytes")
+    uploaded = upload_image(upload_shell, ram_link_payload)
+    check("BLE block upload matches the RAM image",
+          uploaded == ram_link_payload,
+          f"{len(uploaded)}/{len(ram_link_payload)} bytes, first diff "
+          + next((f"{i:#x}" for i in range(min(len(uploaded),
+                                               len(ram_link_payload)))
+                  if uploaded[i] != ram_link_payload[i]), "none"))
+
+    ramboot_ram = build_ramboot(RAM_IMAGE)
+    check("RAM boot shell targets 0x20060000",
+          b"\x00\x00\x06\x20" in ramboot_ram, f"{len(ramboot_ram)} bytes")
+    uc_ramup = boot_ram(uploaded, ramboot_ram, cmac, ram_sp, RAM_IMAGE,
+                        counter_a, counter_b, os_addr=RAM_IMAGE,
+                        shell_addr=BUF)
+    up = struct.unpack("<14I", uc_ramup.mem_read(RESULT, 56))
+    check("uploaded OS used the compiled-in handoff",
+          up[0] == HANDOFF_MAGIC, hex(up[0]))
+    check("uploaded OS saw VTOR 0x20060000", up[1] == RAM_IMAGE,
+          hex(up[1]))
+    check("uploaded OS cmac_boot returned 0", up[8] == 0, str(up[8]))
+    check("uploaded OS reports success", up[5] == 0, str(up[5]))
+    check("uploaded OS marker", up[6] == MARKER_OK, hex(up[6]))
+    check("uploaded OS reached ADVERTISING", up[12] == 11, str(up[12]))
+    check("uploaded OS BLE status zero", up[13] == 0, str(up[13]))
+    check("uploaded OS switched VTOR",
+          struct.unpack("<I", uc_ramup.mem_read(0xE000ED08, 4))[0] ==
+          RAM_IMAGE)
+    up_a = bytes(uc_ramup.mem_read(QSPI_ALIAS + counter_a, 16))
+    check("uploaded OS left counter A untouched",
+          struct.unpack_from("<II", up_a, 4) == (1, 1), up_a[:12].hex())
+    check("uploaded OS left counter B erased",
+          bytes(uc_ramup.mem_read(QSPI_ALIAS + counter_b, 16)) ==
+          b"\xFF" * 16)
+    check("uploaded OS never wrote Pp",
+          bytes(uc_ramup.mem_read(QSPI_ALIAS, 0x2000)) == b"\xA5" * 0x2000)
 
     print("\n3. CMAC CMI state after boot")
     reg = lambda addr: struct.unpack("<I", uc.mem_read(addr, 4))[0]

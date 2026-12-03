@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Live RAM rehearsal of the MIT OS over the 2021-channel 0x0032 gate.
+
+This is the safest possible "first light": the OS image is uploaded into
+SRAM, started from SRAM, and never written to QSPI flash.  ``Pp``, both
+boot slots, the boot counters and the CMAC image in flash are untouched, so
+a fault or a hang returns the band to the stock firmware on the next reset
+(the OS vector table requests SYSRESETREQ, and the stock watchdog is the
+fallback).
+
+Chain:
+  1. install ``upload_shell.bin`` with the proven subcmd-7 overflow span;
+  2. send ``M6B`` once, then one ``W`` + 8 bytes per BLE message (the 2021
+     dispatcher hands the gate only the first 9-byte frame), into the
+     window 0x20060000..0x20070000;
+  3. install ``ram_shell.bin`` and read the window back, compare SHA-256;
+     differing 8-byte blocks are re-armed and rewritten;
+  4. install ``ramboot.bin`` (assembled with RAMBOOT_ADDR=0x20060000) and
+     send one trigger frame.  The shell switches VTOR/MSP and starts the OS.
+
+Nothing here writes flash.  Run stages separately to inspect the band
+between them.  A dry ``plan`` run builds and checks all artifacts without
+touching BLE.
+
+Examples:
+    python3 live_ramboot.py --stage plan
+    python3 live_ramboot.py --stage install --no-auth --execute \
+        --i-understand-ram-write
+    python3 live_ramboot.py --stage upload --no-auth --execute \
+        --i-understand-ram-write
+    python3 live_ramboot.py --stage verify --no-auth --execute
+    python3 live_ramboot.py --stage boot --no-auth --execute \
+        --i-understand-ram-write
+    python3 live_ramboot.py --stage all --no-auth --execute \
+        --i-understand-ram-write
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import pathlib
+import struct
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).parent
+ROOT = HERE.parents[1]
+OS = ROOT / "experiments/2026-12-02-stage1-chainload"
+STAGE1 = ROOT / "experiments/2026-11-30-decompressor-overflow"
+NVMS = ROOT / "experiments/2026-12-03-nvms"
+CMAC = ROOT / "experiments/2026-11-28-cmac"
+WORK = pathlib.Path("/tmp/opencode/ramboot-artifacts")
+TOOL = pathlib.Path("/home/ordin/zephyr-sdk-0.17.0/arm-zephyr-eabi/bin")
+
+sys.path.insert(0, str(ROOT / "tools/src"))
+sys.path.insert(0, str(HERE))
+
+from miband6lab.ble.dfu_client import DfuClient  # noqa: E402
+from live_dump import (ADDR, BUF, COUNT, FAKE_VT_OFF,  # noqa: E402
+                       KEY_FILE, PATH, build_span, cmd32_payload, messages,
+                       one_shot, send_frames, split_frames, wait_for_body)
+
+RAM_IMAGE = 0x20060000
+WINDOW_END = 0x20070000
+BLOCK = 8
+UPLOAD_SHELL = HERE / "upload_shell.S"
+RAM_SHELL = HERE / "ram_shell.S"
+RAMBOOT = OS / "ramboot.S"
+
+
+def tool(cmd: list[str]) -> None:
+    print("+", " ".join(str(c) for c in cmd), flush=True)
+    subprocess.run([str(c) for c in cmd], check=True)
+
+
+def build_artifacts() -> tuple[bytes, bytes, bytes, bytes]:
+    """Build the RAM-linked OS and the three shells; return raw bytes."""
+    WORK.mkdir(parents=True, exist_ok=True)
+    elf = WORK / "os_ram.elf"
+    raw = WORK / "os_ram.bin"
+    tool([TOOL / "arm-zephyr-eabi-gcc", "-mcpu=cortex-m33", "-mthumb",
+         "-nostdlib", "-ffreestanding", "-fno-builtin",
+         "-fno-stack-protector", "-O2",
+         "-I", OS, "-I", STAGE1, "-I", CMAC, "-I", NVMS, "-I", HERE,
+         "-DOS_RAM_BOOT", "-DOS_RAM_LINK", "-Wl,--build-id=none",
+         "-T", OS / "os_skeleton_ram.ld", "-o", elf,
+         OS / "os_startup.S", OS / "os_skeleton.c",
+         OS / "os_libc.c", OS / "ble_hci.c", OS / "ble_gatts.c",
+         CMAC / "cmac_cmi.c", STAGE1 / "qspi_stage1.c",
+         STAGE1 / "qspi_stage1_boot.c", CMAC / "cmac_boot.c",
+         NVMS / "nvms_record.c"])
+    tool([TOOL / "arm-zephyr-eabi-objcopy", "-O", "binary", elf, raw])
+    image = raw.read_bytes()
+    sp, reset = struct.unpack_from("<II", image, 0)
+    if sp != 0x2007E000 or not (RAM_IMAGE <= (reset & ~1) < WINDOW_END):
+        raise SystemExit(f"bad RAM OS vectors: sp={sp:#x} reset={reset:#x}")
+    if len(image) > WINDOW_END - RAM_IMAGE:
+        raise SystemExit(f"OS image does not fit the window: {len(image)}")
+
+    bins = []
+    for name, src, extra in (
+            ("upload_shell", UPLOAD_SHELL, []),
+            ("ram_shell", RAM_SHELL, []),
+            ("ramboot", RAMBOOT,
+             ["--defsym", f"RAMBOOT_ADDR={RAM_IMAGE:#x}"])):
+        obj = WORK / f"{name}.o"
+        out = WORK / f"{name}.bin"
+        tool([TOOL / "arm-zephyr-eabi-as", "-mcpu=cortex-m33", "-mthumb",
+             *extra, "-o", obj, src])
+        tool([TOOL / "arm-zephyr-eabi-objcopy", "-O", "binary", "-j",
+             ".text", obj, out])
+        bins.append(out.read_bytes())
+    upload, readback, ramboot = bins
+    for name, blob in (("upload_shell", upload), ("ram_shell", readback),
+                       ("ramboot", ramboot)):
+        if not 0 < len(blob) <= FAKE_VT_OFF:
+            raise SystemExit(f"{name} does not fit the fake vtable: "
+                             f"{len(blob)} bytes")
+    return image, upload, readback, ramboot
+
+
+def show_plan(image: bytes, upload: bytes, readback: bytes,
+              ramboot: bytes) -> None:
+    sp, reset = struct.unpack_from("<II", image, 0)
+    print(f"OS image: {len(image)} bytes, sp={sp:#x} reset={reset:#x}, "
+          f"sha256={hashlib.sha256(image).hexdigest()}", flush=True)
+    print(f"upload window: {RAM_IMAGE:#010x}..{WINDOW_END:#010x} "
+          f"({WINDOW_END - RAM_IMAGE} bytes)", flush=True)
+    print(f"blocks: {(len(image) + BLOCK - 1) // BLOCK} of {BLOCK} bytes",
+          flush=True)
+    print(f"upload_shell: {len(upload)} bytes -> {BUF:#x}", flush=True)
+    print(f"readback shell: {len(readback)} bytes -> {BUF:#x}", flush=True)
+    print(f"ramboot: {len(ramboot)} bytes -> VTOR {RAM_IMAGE:#x}", flush=True)
+    print("flash writes: none; Pp and boot slots are never addressed",
+          flush=True)
+
+
+async def connect(args) -> tuple[DfuClient, int]:
+    key = bytes.fromhex(KEY_FILE.read_text().strip().removeprefix("0x"))
+    client = DfuClient(ADDR, key, mtu=args.mtu, timeout=30.0,
+                       auth_mode="new", bluez_path=PATH)
+    print(f"connect {ADDR} (mtu={args.mtu or 'auto'})", flush=True)
+    await client.connect()
+    mtu = client.mtu
+    print(f"mtu in use: {mtu}", flush=True)
+    if args.no_auth:
+        print("skip auth (persisted 0x0032 token)", flush=True)
+    else:
+        print("auth (new ECDH)", flush=True)
+        try:
+            await client.authenticate()
+            print("auth OK", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"auth failed: {exc}", flush=True)
+            print("if the 2021 record is already burned, rerun with "
+                  "--no-auth", flush=True)
+            raise
+    client.frames.clear()
+    return client, mtu
+
+
+async def install(client, shell: bytes, seed: int, wait: float) -> bool:
+    span = build_span(shell)
+    payload = cmd32_payload(COUNT, span)
+    frames = split_frames(payload, 0, seed, client.mtu)
+    print(f"install: payload={len(payload)} frames={len(frames)} "
+          f"shell={len(shell)} fake_vt={BUF + FAKE_VT_OFF:#x}", flush=True)
+    if not await send_frames(client, frames):
+        print("  LINK LOST during the overflow", flush=True)
+        return False
+    await asyncio.sleep(wait)
+    return True
+
+
+async def command(client, payload: bytes, magic: bytes, addr: int,
+                  wait: float, seed: int = 0x31) -> bytes | None:
+    client.frames.clear()
+    if not await one_shot(client, payload, 0, seed, client.mtu):
+        return None
+
+    def match(_tag, body):
+        return (len(body) >= 12 and body[:4] == magic
+                and struct.unpack_from("<I", body, 4)[0] == addr)
+
+    return await wait_for_body(client, match, wait)
+
+
+async def send_request(client, payload: bytes, wait: float,
+                       seed: int = 0x31) -> bool:
+    """Send one 9-byte gate request (single frame) and pace the link."""
+    if not await one_shot(client, payload, 0, seed, client.mtu):
+        return False
+    await asyncio.sleep(wait)
+    return True
+
+
+async def upload_blocks(client, image: bytes, offset: int, count: int,
+                        wait: float, seed: int) -> bool:
+    """Arm at `offset` and send `count` 8-byte blocks from the image."""
+    if not await send_request(
+            client, b"M6B" + struct.pack("<I", offset) + bytes(2),
+            wait=0.2, seed=seed):
+        return False
+    for i in range(count):
+        off = offset + i * BLOCK
+        data = image[off:off + BLOCK]
+        if len(data) < BLOCK:
+            data += b"\xFF" * (BLOCK - len(data))
+        if not await send_request(client, b"W" + data, wait, seed):
+            return False
+    return True
+
+
+async def upload_image(client, image: bytes, wait: float) -> bool:
+    n = (len(image) + BLOCK - 1) // BLOCK
+    print(f"upload: arm 0, {n} blocks of {BLOCK} bytes", flush=True)
+    if not await upload_blocks(client, image, 0, n, wait, 0x31):
+        return False
+    print(f"  {n}/{n} blocks sent", flush=True)
+    return True
+
+
+async def readback(client, length: int, wait: float, chunk: int = 1016
+                   ) -> bytes | None:
+    out = bytearray()
+    while len(out) < length:
+        addr = RAM_IMAGE + len(out)
+        n = min(chunk, length - len(out))
+        payload = b"M6R" + struct.pack("<IH", addr, n)
+        body = await command(client, payload, b"M6R1", addr, wait)
+        if body is None or len(body) != 8 + n:
+            print(f"ABORT: readback {addr:#x}+{n} failed", flush=True)
+            return None
+        out += body[8:]
+        print(f"  {len(out)}/{length} read", flush=True)
+    return bytes(out)
+
+
+async def verify_once(client, image, readback_shell, args, seed):
+    if not await install(client, readback_shell, seed, args.wait):
+        return None
+    return await readback(client, len(image), args.wait)
+
+
+async def verify_repair(client, image, upload, readback_shell, args):
+    got = await verify_once(client, image, readback_shell, args, 0x22)
+    for attempt in range(1, 3):
+        if got is None:
+            return None
+        if got == image:
+            return got
+        bad = [off for off in range(0, len(image), BLOCK)
+               if got[off:off + BLOCK] != image[off:off + BLOCK]]
+        print(f"repair attempt {attempt}: {len(bad)} differing block(s)",
+              flush=True)
+        if not await install(client, upload, 0x21, args.wait):
+            return None
+        for off in bad:
+            if not await upload_blocks(client, image, off, 1,
+                                       args.delay, 0x31):
+                return None
+        got = await verify_once(client, image, readback_shell, args,
+                                0x23 + attempt)
+    return got
+
+
+async def run(args) -> int:
+    image, upload, readback_shell, ramboot = build_artifacts()
+    show_plan(image, upload, readback_shell, ramboot)
+    if args.stage == "plan":
+        return 0
+    if not args.execute:
+        print("\nDRY RUN: add --execute --i-understand-ram-write",
+              flush=True)
+        return 0
+    if not args.i_understand_ram_write:
+        print("refusing: --execute needs --i-understand-ram-write",
+              flush=True)
+        return 1
+
+    client, _mtu = await connect(args)
+    try:
+        if args.stage in ("install", "upload", "all"):
+            if not await install(client, upload, 0x21, args.wait):
+                return 1
+            if not await upload_image(client, image, args.delay):
+                return 1
+        if args.stage in ("verify", "all"):
+            if args.stage == "verify":
+                got = await verify_once(client, image, readback_shell,
+                                        args, 0x21)
+            else:
+                got = await verify_repair(client, image, upload,
+                                          readback_shell, args)
+            if got is None:
+                return 1
+            same = got == image
+            print(f"readback: {'MATCH' if same else 'MISMATCH'} "
+                  f"sha256={hashlib.sha256(got).hexdigest()}", flush=True)
+            if not same:
+                return 1
+        if args.stage == "restore":
+            # The last installed shell owns the fake vtable; M6S restores it.
+            if not await one_shot(client, b"M6S" + bytes(6), 0, 0x41,
+                                  client.mtu):
+                return 1
+            await asyncio.sleep(0.9)
+            print("restore replies:", flush=True)
+            for tag, body in messages(list(client.frames)):
+                print(f"  tag={tag[0]:02x}{tag[1]:02x} "
+                      f"body={body.hex(' ')}", flush=True)
+            client.frames.clear()
+            ok = False
+            for value in (0, 0x41):
+                if not await one_shot(client, b"\x01", value, 0x42,
+                                      client.mtu):
+                    return 1
+                await asyncio.sleep(0.8)
+                bodies = [b for _t, b in messages(list(client.frames))]
+                client.frames.clear()
+                print(f"  probe value={value:#x}: "
+                      f"{[b.hex(' ') for b in bodies]}", flush=True)
+                if any(b[:2] == b"\x02\x01" for b in bodies):
+                    ok = True
+                    break
+            print(f"real gate after restore: {'OPEN' if ok else 'SILENT'}",
+                  flush=True)
+            return 0 if ok else 1
+        if args.stage in ("boot", "all"):
+            if not await install(client, ramboot, 0x23, args.wait):
+                return 1
+            print("triggering: the link should drop and the OS advertise",
+                  flush=True)
+            client.frames.clear()
+            if not await one_shot(
+                    client, b"M6B" + struct.pack("<I", 0) + bytes(2),
+                    0, 0x31, client.mtu):
+                print("trigger frame write failed", flush=True)
+            await asyncio.sleep(args.wait * 2)
+            print("trigger sent; scan for the OS advertisement", flush=True)
+    finally:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--stage", default="plan",
+                    choices=("plan", "install", "upload", "verify", "boot",
+                             "restore", "all"))
+    ap.add_argument("--execute", action="store_true")
+    ap.add_argument("--i-understand-ram-write", action="store_true")
+    ap.add_argument("--no-auth", action="store_true")
+    ap.add_argument("--mtu", type=int, default=0)
+    ap.add_argument("--wait", type=float, default=1.0)
+    ap.add_argument("--delay", type=float, default=0.04,
+                    help="pause between 8-byte block requests")
+    args = ap.parse_args()
+    if not 0.01 <= args.delay <= 0.5:
+        ap.error("--delay must be 0.01..0.5")
+    return asyncio.run(run(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -224,7 +224,49 @@ def main():
     check("real vtable written", m.ch_vt() == REAL_VT)
     check("stack balanced", m.sp_ok())
 
-    print("\n8. probe shell: what the gate actually sees")
+    print("\n8. upload shell: 8-byte SRAM blocks")
+    upload = (HERE / "upload_shell.bin").read_bytes()
+    blocks = bytes(range(64))
+    m = Mach(upload)
+    m.run(b"M6B" + struct.pack("<I", 0) + bytes(2))
+    check("arm sends no reply", not m.responses)
+    check("arm keeps the stack balanced", m.sp_ok())
+    for i in range(0, len(blocks), 8):
+        m.run(b"W" + blocks[i:i + 8])
+        check(f"block {i // 8} sends no reply", not m.responses)
+    check("SRAM written in order",
+          bytes(m.uc.mem_read(0x20060000, 64)) == blocks)
+    check("cursor advanced", struct.unpack(
+        "<I", m.uc.mem_read(BUF + 0x288, 4))[0] == 0x20060040)
+    check("stack balanced", m.sp_ok())
+
+    print("\n9. upload shell: arm bounds and write guards")
+    for off in (0x10000, 0x10001, 7):
+        m = Mach(upload).run(b"M6B" + struct.pack("<I", off) + bytes(2))
+        check(f"arm offset {off:#x} rejected", m.real_gate == 7)
+    m = Mach(upload).run(b"W" + b"\x11" * 8)
+    check("write before arm rejected", m.real_gate == 7)
+    m = Mach(upload)
+    m.run(b"M6B" + struct.pack("<I", 0xFFF8) + bytes(2))
+    m.run(b"W" + b"\x22" * 8)
+    check("write inside the window", not m.real_gate)
+    m.run(b"W" + b"\x33" * 8)
+    check("write past the window rejected", m.real_gate == 7)
+    m = Mach(upload).run(b"W" + b"\x44" * 8)
+    check("short write rejected", m.real_gate == 7)
+
+    print("\n10. upload shell: restore and pass-through")
+    m = Mach(upload)
+    m.run(b"M6B" + struct.pack("<I", 8) + bytes(2))
+    m.run(b"M6S" + bytes(6))
+    check("real vtable written", m.ch_vt() == REAL_VT)
+    check("disarmed", struct.unpack(
+        "<I", m.uc.mem_read(BUF + 0x288 + 4, 4))[0] == 0)
+    check("stack balanced", m.sp_ok())
+    m = Mach(upload).run(b"M6D" + struct.pack("<IH", TARGET, 16))
+    check("other command goes to the real gate", m.real_gate == 7)
+
+    print("\n11. probe shell: what the gate actually sees")
     probe = (HERE / "probe_shell.bin").read_bytes()
     m = Mach(probe).run(b"M6Q" + bytes(6), flags=1)
     r = m.responses[0]

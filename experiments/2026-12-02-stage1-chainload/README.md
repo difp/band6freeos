@@ -397,6 +397,64 @@ round-trip `extract` и отказы: битый CRC, чужой magic, гряз
 обрезанный слот, слишком большой образ ОС, stage-1 больше 128 КиБ и
 `reset` за пределами payload.
 
+## RAM-rehearsal: ОС по BLE без записи flash (2026-12-03, offline)
+
+Самый безопасный «первый свет»: образ ОС линкуется в SRAM по
+`0x20060000`, загружается туда через уже проверенный примитив
+`0x0032`/subcmd 7 и запускается оттуда. **Ни один сектор QSPI, `Pp`,
+счётчики и слоты A/B не адресуются.** При сбое векторная таблица ОС
+делает `SYSRESETREQ`, при зависании срабатывает стоковый watchdog —
+браслет возвращается в стоковую прошивку.
+
+Цепочка:
+
+1. [`upload_shell.S`](../2026-12-02-qspi-read/upload_shell.S) — новый
+   гейт `M6B`/`W`, как у проверенного `bulk_shell`: диспетчер 2021
+   отдаёт гейту только первый 9-байтовый кадр, поэтому запрос несёт
+   максимум 9 байт. `M6B + offset u32 + pad(2)` ставит курсор в
+   `0x20060000 + offset`, `W + 8 байт` пишет блок и сдвигает курсор.
+   Разрешено только окно `0x20060000..0x20070000`; всё остальное уходит
+   в настоящий гейт `0x132a4`.
+2. 2121 блок по 8 Б (образ 16 961 Б) идут обычными
+   `0x0032`-сообщениями; переполнение нужно только для установки
+   шелла. `M6B`/`W` не отвечают — проверка идёт обратным чтением.
+3. [`ram_shell.S`](../2026-12-02-qspi-read/ram_shell.S) (`M6R`)
+   читает окно обратно, хост сравнивает SHA-256.
+4. [`ramboot.S`](ramboot.S) с `RAMBOOT_ADDR=0x20060000` выключает
+   SysTick/MPU/IRQ, ставит `VTOR` и `MSP` из векторов образа и делает
+   `bx` на reset. ОС собрана с `-DOS_RAM_BOOT -DOS_RAM_LINK` по
+   [`os_skeleton_ram.ld`](os_skeleton_ram.ld); handoff вкомпилирован,
+   `mark_healthy` и запись счётчиков отключены.
+
+Проверки (`test_full_boot.py`, раздел 2d, 13 проверок загрузки + 4
+проверки артефактов):
+
+```
+PASS: RAM-linked OS is at 0x20060000  [0x20060101]
+PASS: upload shell fits below the fake vtable  [312 bytes]
+PASS: BLE block upload matches the RAM image  [16961/16961 bytes, first diff none]
+PASS: uploaded OS used the compiled-in handoff  [0x48314253]
+PASS: uploaded OS saw VTOR 0x20060000  [0x20060000]
+PASS: uploaded OS cmac_boot returned 0  [0]
+PASS: uploaded OS reached ADVERTISING  [11]
+PASS: uploaded OS left counter A untouched
+PASS: uploaded OS left counter B erased
+PASS: uploaded OS never wrote Pp
+```
+
+`upload_shell` отдельно проверен в
+[`test_shells.py`](../2026-12-02-qspi-read/test_shells.py) (разделы
+8–10, 24 проверки): порядок блоков, курсор, границы окна, запрет записи
+без arm, `M6S` и pass-through в настоящий гейт. `build.sh` собирает
+артефакты и печатает план (`live_ramboot.py --stage plan`); полный
+прогон — **806 PASS, 0 FAIL** без `payload.bin`.
+
+Живой раннер — [`live_ramboot.py`](../2026-12-02-qspi-read/live_ramboot.py),
+стадии `plan → install → upload → verify → boot` (плюс `restore`).
+Запуск на браслете требует явного решения владельца: это первый запуск
+настоящей ОС, хотя и без записи flash. `--execute` без
+`--i-understand-ram-write` отклоняется.
+
 ## Собранный образ
 
 ```
@@ -435,6 +493,11 @@ flash; все функции QSPI-записи — в `.ramfunc`
   legacy advertising с разбором LE Meta; NimBLE и GATT не подключены.
 - `Pp.active` не коммитится. Это по-прежнему отдельный шаг после
   подтверждённой копии CMAC и здоровой загрузки ОС.
+- RAM-rehearsal проверен только Unicorn-моделью. На железе ещё не
+  запускался: неизвестны реальная скорость upload, поведение CMAC при
+  повторной инициализации поверх работающего стока и тайминг до
+  watchdog. Именно поэтому образ не пишется во flash: цена ошибки —
+  один сброс.
 
 ## Файлы
 
@@ -446,6 +509,8 @@ flash; все функции QSPI-записи — в `.ramfunc`
 | [`plan_tool.c`](plan_tool.c) | хостовый план на 32-МиБ модели |
 | [`os_skeleton.c`](os_skeleton.c) | C-ОС: handoff, CMAC, GATT-сервисы, BLE-цикл, mark_healthy |
 | [`os_startup.S`](os_startup.S) / [`os_skeleton.ld`](os_skeleton.ld) | векторы, BSS, линковка в `0x16022400` |
+| [`os_skeleton_ram.ld`](os_skeleton_ram.ld) | линковка ОС в SRAM `0x20060000` для BLE-rehearsal |
+| [`ramboot.S`](ramboot.S) | `VTOR`/`MSP` → образ в SRAM (или XIP), без flash-записи |
 | [`ble_hci.h`](ble_hci.h) / [`ble_hci.c`](ble_hci.c) | MIT-модуль bring-up: Reset → Read Local Version → Read BD_ADDR поверх CMI, ACL-маршрутизация и disconnect |
 | [`ble_gatts.h`](ble_gatts.h) / [`ble_gatts.c`](ble_gatts.c) | MIT GATT-сервер: таблица атрибутов, ATT-запросы, CCCD, notify/indicate |
 | [`ble_gatts_test.c`](ble_gatts_test.c) | 96 хостовых проверок сервера |

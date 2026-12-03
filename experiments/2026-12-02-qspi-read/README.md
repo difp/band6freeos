@@ -50,6 +50,8 @@
 | [`live_dump.py`](live_dump.py) | живой раннер: `install/read/header/dump/verify/restore` |
 | [`ram_shell.S`](ram_shell.S) / [`ram_shell.bin`](ram_shell.bin) | 312-байтовый гейт чтения SRAM (`M6R`) |
 | [`ram_dump.py`](ram_dump.py) | живой раннер `install/probe/dump/restore` для SRAM |
+| [`upload_shell.S`](upload_shell.S) | 312-байтовый гейт загрузки SRAM (`M6B`/`W`, 8 Б за запрос), окно `0x20060000..0x20070000` |
+| [`live_ramboot.py`](live_ramboot.py) | RAM-rehearsal ОС: `plan/install/upload/verify/boot/restore` |
 | [`qspic-ctx-2026-12-03.bin`](qspic-ctx-2026-12-03.bin) | дамп `0x20004AE8..0x20004BE8`, 256 Б |
 | [`ram-low-2026-12-03.bin`](ram-low-2026-12-03.bin) | дамп `0x20000000..0x20000800`, 2 КБ |
 | [`test_qspic_ctx.py`](test_qspic_ctx.py) | 17 проверок по этим дампам |
@@ -388,6 +390,30 @@ sha256 `2a5ea0ea…`; офлайн-тест — `test_qspi_probe_shell.py`
 реальном `.ramfunc` с живыми значениями — **73 проверки PASS**, ноль
 записи. На железе по-прежнему запускалась только оболочка; C-путь live
 не проверялся.
+
+## RAM-rehearsal ОС (`M6W`, 2026-12-03)
+
+Следующий безопасный шаг — не запись, а загрузка настоящей ОС в SRAM.
+[`upload_shell.S`](upload_shell.S) добавляет `M6B`/`W`: диспетчер
+отдаёт гейту только первый 9-байтовый кадр, поэтому `M6B` ставит
+курсор в `0x20060000 + offset`, а `W` пишет 8 байт. Разрешено только
+окно `0x20060000..0x20070000`. `live_ramboot.py` собирает
+RAM-линкованную ОС, ставит шелл через тот же overflow, шлёт 2121 блок
+по 8 Б, проверяет окно через `M6R` (с ремонтом различающихся блоков) и
+запускает [`ramboot.S`](../2026-12-02-stage1-chainload/ramboot.S)
+с `RAMBOOT_ADDR=0x20060000`.
+
+Flash, `Pp`, слоты A/B и счётчики не адресуются; при сбое ОС делает
+`SYSRESETREQ`, при зависании — watchdog. Офлайн: 24 проверки шелла в
+`test_shells.py` и 17 проверок сквозной цепочки в
+`test_full_boot.py` §2d (upload → readback → boot → advertising, `Pp` и
+счётчики не тронуты). Живой запуск требует отдельного решения владельца:
+
+```sh
+python3 live_ramboot.py --stage plan
+python3 live_ramboot.py --stage all --no-auth --execute \
+    --i-understand-ram-write
+```
 
 Дальше — **стоп**. G3 (`Pp.update = A`) и G4 (`Pp.active = A`) не
 делались: без загрузочного образа с проверенным QSPI-HAL и без
