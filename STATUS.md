@@ -832,6 +832,17 @@ Updated: 2026-12-04.
       `build.sh` — **895 PASS, 0 FAIL** (911 с картой NVMS).
       См. [README §BLE-сервис передачи образа](experiments/2026-12-02-stage1-chainload/README.md).
 
+- [x] **Граф прогресса и гипотезы ускорения (2026-12-05, offline):**
+      [`docs/progress-graph.md`](docs/progress-graph.md) — дерево веток
+      (A–G), разделение двух критических путей: первый persistent install
+      через G2d + G3 + холодную загрузку и собственная OTA через
+      warm/cold BLE + DFU + QSPI HAL. Главный вывод: warm-attach CMAC
+      **не блокирует** первый install; ближайший шаг — записать OS Qq
+      (19 493 Б) в `A+0x20000` тем же стоковым updater-ом, что и G2c,
+      добавить retained-breadcrumbs и proof MIT QSPI HAL на scratch-
+      секторе. В документе — метрики, риски и 9 гипотез с критериями
+      успеха. Живых действий не выполнялось.
+
 - [x] **RAM-rehearsal ОС без записи flash (2026-12-03, live):**
       ОС линкуется в SRAM по `0x20063800` в окне **14 КиБ
       `0x20063800..0x20067000`**
